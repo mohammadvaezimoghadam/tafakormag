@@ -1,8 +1,14 @@
+import io
 import json
-from django.test import TestCase, Client
+import zipfile
+import tempfile
+from django.contrib.auth import get_user_model
+from django.test import TestCase, Client, override_settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from apps.ota.models import App, BaseRelease, Patch, Release
-from apps.ota.services import PatchService, ReleaseService
+from django.urls import resolve
+from rest_framework.authtoken.models import Token
+from apps.ota.models import App, BaseRelease, Patch, PatchArtifact, Release, TelemetryReport
+from apps.ota.services import AppService, PatchService, ReleaseService
 
 
 class OtaLifecycleTests(TestCase):
@@ -292,4 +298,397 @@ class OtaLifecycleTests(TestCase):
         # پاسخ نباید به هیچ وجه STORE_UPDATE_REQUIRED باشد
         self.assertNotEqual(res["status"], "STORE_UPDATE_REQUIRED")
         self.assertEqual(res["status"], "UP_TO_DATE")
+
+
+class OtaSecurityAndChannelTests(TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.settings_override = override_settings(
+            PATCHES_ROOT=self.temp_dir.name + "/patches",
+            RELEASES_ROOT=self.temp_dir.name + "/releases",
+            MEDIA_ROOT=self.temp_dir.name + "/media",
+            OTA_API_KEY="secret-ota-key-123",
+        )
+        self.settings_override.enable()
+        self.addCleanup(self.settings_override.disable)
+
+        User = get_user_model()
+        self.admin_user = User.objects.create_superuser(phone="09120000001", password="adminpass123")
+        self.normal_user = User.objects.create_user(phone="09120000002", password="userpass123")
+        self.admin_token = Token.objects.create(user=self.admin_user)
+        self.normal_token = Token.objects.create(user=self.normal_user)
+
+        self.app = App.objects.create(
+            name="Quran Tafakor",
+            app_id="quran_tafakor",
+            package_name="com.qurantafakor.app",
+            is_active=True,
+        )
+        self.base_v7 = BaseRelease.objects.create(
+            app=self.app,
+            release_name="1.0.1+7",
+            build_number=7,
+            version_string="1.0.1",
+            channel="stable",
+            is_active=True,
+        )
+
+    def _build_bundle_zip(self, version="1.0.2", channel="beta", base_release="1.0.1+7", is_force=False):
+        buf = io.BytesIO()
+        manifest = {
+            "app_id": "quran_tafakor",
+            "version": version,
+            "base_release": base_release,
+            "channel": channel,
+            "is_force": is_force,
+            "change_log": f"Patch {version} notes",
+        }
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("arm64-v8a/patch.zip", b"ARM64_PATCH_BYTES_" + version.encode())
+            zf.writestr("armeabi-v7a/patch.zip", b"ARM32_PATCH_BYTES_" + version.encode())
+            zf.writestr("x86_64/patch.zip", b"X86_64_PATCH_BYTES_" + version.encode())
+        buf.seek(0)
+        return SimpleUploadedFile(f"patch_bundle_v{version}.zip", buf.read(), content_type="application/zip")
+
+    def test_root_url_is_not_hijacked_by_ota_and_dashboard_lives_under_ota(self):
+        from django.urls import Resolver404
+        with self.assertRaises(Resolver404):
+            resolve("/")
+
+        res_ota_anon = self.client.get("/ota/")
+        self.assertEqual(res_ota_anon.status_code, 302)
+        self.assertIn("/admin/login/", res_ota_anon["Location"])
+
+        self.client.force_login(self.normal_user)
+        res_ota_normal = self.client.get("/ota/")
+        self.assertEqual(res_ota_normal.status_code, 403)
+
+        self.client.force_login(self.admin_user)
+        res_ota_admin = self.client.get("/ota/")
+        self.assertEqual(res_ota_admin.status_code, 200)
+        self.assertNotContains(res_ota_admin, "drop-zone")
+        self.assertNotContains(res_ota_admin, "apk-drop-zone")
+        self.assertNotContains(res_ota_admin, "SQLite")
+        self.assertContains(res_ota_admin, "publish_patch.py")
+        self.assertContains(res_ota_admin, "upload_apk_release.py")
+
+    def test_dashboard_apis_require_admin_and_enforce_csrf(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+
+        # Anonymous blocked
+        self.assertEqual(csrf_client.get("/ota/api/apps").status_code, 401)
+        self.assertEqual(csrf_client.get("/ota/api/patches?app_id=quran_tafakor").status_code, 401)
+        self.assertEqual(csrf_client.get("/ota/api/releases?app_id=quran_tafakor").status_code, 401)
+
+        # Non-staff blocked
+        csrf_client.force_login(self.normal_user)
+        self.assertEqual(csrf_client.get("/ota/api/apps").status_code, 403)
+
+        # Admin without CSRF token cannot POST
+        csrf_client.force_login(self.admin_user)
+        res_no_csrf = csrf_client.post(
+            "/ota/api/apps/update",
+            data=json.dumps({"app_id": "quran_tafakor", "name": "New Name"}),
+            content_type="application/json",
+        )
+        self.assertEqual(res_no_csrf.status_code, 403)
+
+        # Admin with CSRF token from /ota/ can update app cleanly
+        dash_res = csrf_client.get("/ota/")
+        self.assertEqual(dash_res.status_code, 200)
+        csrf_token = csrf_client.cookies["csrftoken"].value
+        res_ok = csrf_client.post(
+            "/ota/api/apps/update",
+            data=json.dumps({"app_id": "quran_tafakor", "name": "Quran Updated", "package_name": "com.qurantafakor.app"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertTrue(res_ok.json()["ok"])
+        self.app.refresh_from_db()
+        self.assertEqual(self.app.name, "Quran Updated")
+
+    def test_cli_publish_and_upload_require_valid_api_key_or_admin_token(self):
+        bundle = self._build_bundle_zip(version="1.0.2", channel="beta")
+        # No auth -> 401
+        res_no_auth = self.client.post("/api/v1/ota/publish/", {"bundle": bundle, "channel": "beta"})
+        self.assertEqual(res_no_auth.status_code, 401)
+
+        # Wrong API key -> 401
+        bundle.seek(0)
+        res_bad_key = self.client.post(
+            "/api/v1/ota/publish/",
+            {"bundle": bundle, "channel": "beta"},
+            HTTP_X_OTA_API_KEY="wrong-key",
+        )
+        self.assertEqual(res_bad_key.status_code, 401)
+
+        # Empty configured OTA_API_KEY must fail closed
+        bundle.seek(0)
+        with override_settings(OTA_API_KEY=""):
+            res_empty_cfg = self.client.post(
+                "/api/v1/ota/publish/",
+                {"bundle": bundle, "channel": "beta"},
+                HTTP_X_OTA_API_KEY="",
+            )
+            self.assertEqual(res_empty_cfg.status_code, 401)
+
+        # Normal user token -> 401
+        bundle.seek(0)
+        res_norm_tok = self.client.post(
+            "/api/v1/ota/publish/",
+            {"bundle": bundle, "channel": "beta"},
+            HTTP_AUTHORIZATION=f"Token {self.normal_token.key}",
+        )
+        self.assertEqual(res_norm_tok.status_code, 401)
+
+        # Valid API key -> 200
+        bundle.seek(0)
+        res_ok = self.client.post(
+            "/api/v1/ota/publish/",
+            {"bundle": bundle, "channel": "beta"},
+            HTTP_X_OTA_API_KEY="secret-ota-key-123",
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        data = res_ok.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["channel"], "beta")
+        self.assertEqual(data["version"], "1.0.2")
+
+        # Valid admin DRF token for APK upload -> 200
+        apk = SimpleUploadedFile("app.apk", b"PK_BETA_APK", content_type="application/vnd.android.package-archive")
+        res_apk = self.client.post(
+            "/api/releases/upload",
+            {
+                "app_id": "quran_tafakor",
+                "version_name": "1.0.2",
+                "version_code": "8",
+                "channel": "beta",
+                "file": apk,
+            },
+            HTTP_AUTHORIZATION=f"Token {self.admin_token.key}",
+        )
+        self.assertEqual(res_apk.status_code, 200)
+        self.assertEqual(res_apk.json()["channel"], "beta")
+
+    def test_patch_artifact_url_uses_patches_prefix_and_serves_file(self):
+        bundle = self._build_bundle_zip(version="1.0.2", channel="stable")
+        res_pub = self.client.post(
+            "/api/v1/ota/publish/",
+            {"bundle": bundle, "channel": "stable"},
+            HTTP_X_OTA_API_KEY="secret-ota-key-123",
+        )
+        self.assertEqual(res_pub.status_code, 200)
+
+        # Public check endpoint works without auth
+        check_res = self.client.post(
+            "/api/v1/ota/check/",
+            data=json.dumps({
+                "app_id": "quran_tafakor",
+                "base_release": "1.0.1+7",
+                "base_build_number": 7,
+                "abi": "arm64-v8a",
+                "current_patch_version": "",
+                "channel": "stable",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(check_res.status_code, 200)
+        body = check_res.json()
+        self.assertEqual(body["status"], "PATCH_AVAILABLE")
+        download_url = body["patch"]["download_url"]
+        self.assertIn("/patches/", download_url)
+        self.assertNotIn("/media/", download_url)
+
+        # Download via relative path works publicly and increments download_count
+        rel_path = "/" + download_url.split("://", 1)[1].split("/", 1)[1]
+        dl_res = self.client.get(rel_path)
+        self.assertEqual(dl_res.status_code, 200)
+        self.assertEqual(b"".join(dl_res.streaming_content), b"ARM64_PATCH_BYTES_1.0.2")
+
+        patch = Patch.objects.get(version="1.0.2")
+        artifact = PatchArtifact.objects.get(patch=patch, abi="arm64-v8a")
+        self.assertEqual(patch.download_count, 1)
+        self.assertEqual(artifact.download_count, 1)
+
+    def test_beta_and_stable_channel_isolation_and_promotion(self):
+        # 1. Publish stable patch 1.0.2
+        PatchService.publish_patch(
+            app_id="quran_tafakor",
+            file_obj=SimpleUploadedFile("p1.zip", b"STABLE_102"),
+            version="1.0.2",
+            target_version_code=7,
+            channel="stable",
+            activate=True,
+        )
+        # Associate base_release for v1 check
+        Patch.objects.filter(version="1.0.2").update(base_release=self.base_v7)
+
+        # 2. Publish beta patch 1.0.3 via bundle (must NOT archive stable 1.0.2!)
+        bundle_beta = self._build_bundle_zip(version="1.0.3", channel="beta")
+        PatchService.publish_patch_bundle(bundle_beta, channel="beta")
+
+        p_stable = Patch.objects.get(version="1.0.2")
+        p_beta = Patch.objects.get(version="1.0.3")
+        self.assertEqual(p_stable.status, "active")
+        self.assertEqual(p_stable.channel, "stable")
+        self.assertEqual(p_beta.status, "active")
+        self.assertEqual(p_beta.channel, "beta")
+
+        # Stable client only gets 1.0.2
+        res_stable = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            abi="arm64-v8a",
+            channel="stable",
+        )
+        self.assertEqual(res_stable["patch"]["version"], "1.0.2")
+
+        # Beta client gets 1.0.3
+        res_beta = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            abi="arm64-v8a",
+            channel="beta",
+        )
+        self.assertEqual(res_beta["patch"]["version"], "1.0.3")
+
+        # 3. Promote beta 1.0.3 to stable
+        self.client.force_login(self.admin_user)
+        promote_res = self.client.post(
+            "/ota/api/patches/promote",
+            data=json.dumps({"app_id": "quran_tafakor", "patch_id": p_beta.id}),
+            content_type="application/json",
+        )
+        self.assertEqual(promote_res.status_code, 200)
+
+        p_stable.refresh_from_db()
+        p_beta.refresh_from_db()
+        self.assertEqual(p_stable.status, "archived")
+        self.assertEqual(p_beta.channel, "stable")
+        self.assertEqual(p_beta.status, "active")
+
+        # Now stable client gets 1.0.3
+        res_stable_after = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            abi="arm64-v8a",
+            channel="stable",
+        )
+        self.assertEqual(res_stable_after["patch"]["version"], "1.0.3")
+
+        # Beta client already on 1.0.3 sees UP_TO_DATE
+        res_beta_after = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            abi="arm64-v8a",
+            current_patch_version="1.0.3",
+            channel="beta",
+        )
+        self.assertEqual(res_beta_after["status"], "UP_TO_DATE")
+
+    def test_beta_apk_release_does_not_affect_stable_clients_until_promoted(self):
+        # Publish beta APK build 8 while Bazaar stable is build 7
+        beta_apk = SimpleUploadedFile("beta8.apk", b"PK_BETA_8", content_type="application/vnd.android.package-archive")
+        rel_beta = ReleaseService.publish_release(
+            app_id="quran_tafakor",
+            file_obj=beta_apk,
+            version_name="1.0.2",
+            version_code=8,
+            channel="beta",
+            activate=True,
+        )
+
+        # Stable client on build 7 must NOT get beta APK or STORE_UPDATE_REQUIRED
+        res_stable = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            channel="stable",
+        )
+        self.assertEqual(res_stable["status"], "UP_TO_DATE")
+
+        # Beta client on build 7 DOES get native APK build 8
+        res_beta = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            channel="beta",
+        )
+        self.assertEqual(res_beta["status"], "PATCH_AVAILABLE")
+        self.assertEqual(res_beta["update_type"], "native")
+        self.assertEqual(res_beta["patch"]["target_version_code"], 8)
+
+        # Release list includes download_url and channel
+        releases = ReleaseService.list_releases_for_app("quran_tafakor")
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(releases[0]["channel"], "beta")
+        self.assertIn("/releases/quran_tafakor/8/", releases[0]["download_url"])
+
+        # Promote beta APK to stable
+        ReleaseService.promote_release_to_stable("quran_tafakor", rel_beta.id)
+        res_stable_after = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            channel="stable",
+        )
+        self.assertEqual(res_stable_after["status"], "PATCH_AVAILABLE")
+        self.assertEqual(res_stable_after["update_type"], "native")
+
+    def test_emergency_rollback_to_store_version_triggers_client_rollback(self):
+        bundle = self._build_bundle_zip(version="1.0.2", channel="stable")
+        PatchService.publish_patch_bundle(bundle, channel="stable")
+
+        # Emergency rollback (patch_id=0)
+        PatchService.rollback_to_patch("quran_tafakor", 0, channel="stable")
+
+        res = PatchService.check_ota_v1(
+            app_id="quran_tafakor",
+            base_release="1.0.1+7",
+            base_build_number=7,
+            current_patch_version="1.0.2",
+            channel="stable",
+        )
+        self.assertTrue(res.get("should_rollback"))
+        self.assertEqual(res.get("action"), "rollback")
+
+    def test_telemetry_report_and_summary_and_n1_queries(self):
+        # Public report endpoint works without auth
+        for evt in ("SUCCESS", "SUCCESS", "MD5_FAILED", "ROLLBACK_TRIGGERED"):
+            res = self.client.post(
+                "/api/v1/ota/report/",
+                data=json.dumps({
+                    "app_id": "quran_tafakor",
+                    "patch_version": "1.0.2",
+                    "event": evt,
+                    "duration_ms": 120,
+                    "device_id": "dev_1",
+                }),
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 200)
+
+        self.client.force_login(self.admin_user)
+        tel_res = self.client.get("/ota/api/telemetry?app_id=quran_tafakor")
+        self.assertEqual(tel_res.status_code, 200)
+        data = tel_res.json()
+        self.assertEqual(data["total_reports"], 4)
+        self.assertEqual(data["success_count"], 2)
+        self.assertEqual(data["failure_count"], 1)
+        self.assertEqual(data["rollback_count"], 1)
+
+        # Verify list_apps_summary query count stays constant regardless of number of apps
+        for i in range(5):
+            App.objects.create(app_id=f"app_{i}", name=f"App {i}", package_name=f"com.test.app{i}")
+        with self.assertNumQueries(5):
+            summary = AppService.list_apps_summary()
+        self.assertEqual(len(summary), 6)
+
 

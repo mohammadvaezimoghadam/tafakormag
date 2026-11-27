@@ -3,66 +3,159 @@ from __future__ import annotations
 
 import os
 import json
+import secrets
 import mimetypes
+from urllib.parse import quote
 from django.conf import settings
-from django.http import JsonResponse, HttpResponse, FileResponse, Http404
-from django.shortcuts import render
+from django.http import JsonResponse, HttpResponseForbidden, FileResponse, Http404
+from django.middleware.csrf import CsrfViewMiddleware, get_token as get_csrf_token
+from django.shortcuts import render, redirect
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
-from django.core.files.base import ContentFile
 
 from .services import AppService, PatchService, SystemService, ReleaseService
 
 
-class DashboardView(View):
-    """رندر داشبورد کنترل پنل OTA با تمپلیت مدرن Persian Control Plane"""
+def _is_admin_user(user) -> bool:
+    return bool(user and user.is_authenticated and (user.is_staff or user.is_superuser))
 
-    def get(self, request, *args, **kwargs):
-        apps_list = AppService.list_apps_summary()
-        app_id = request.GET.get('app_id')
-        current_app = None
-        if app_id:
-            current_app = AppService.get_app_by_id(app_id.strip())
-        if not current_app and apps_list:
-            current_app = AppService.get_app_by_id(apps_list[0]['app_id'])
-        if not current_app:
-            from .models import App
-            current_app = App.objects.first()
 
-        active_patch = current_app.active_patch if current_app else None
-        recent_patches = current_app.patches.all().order_by('-id')[:5] if current_app else []
-        active_release = current_app.active_release if current_app else None
-        recent_releases = current_app.releases.all().order_by('-version_code')[:5] if current_app else []
-        apps_list = AppService.list_apps_summary()
-        status_data = SystemService.get_status()
+def _dummy_csrf_callback(request):
+    return None
 
-        context = {
-            'current_app': current_app,
-            'active_patch': active_patch,
-            'recent_patches': recent_patches,
-            'active_release': active_release,
-            'recent_releases': recent_releases,
-            'apps_list': apps_list,
-            'status_data': status_data,
-            'server_host': status_data.get('ips', ['127.0.0.1'])[0] if status_data.get('ips') else '127.0.0.1',
 
-            'server_port': status_data.get('port', 8080),
-        }
-        return render(request, "ota/dashboard.html", context)
+class AdminPageMixin:
+    """الزام ورود مدیر (is_staff / is_superuser) برای صفحات HTML پنل OTA"""
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user or not request.user.is_authenticated:
+            login_url = f"/admin/login/?next={quote(request.get_full_path(), safe='/')}"
+            return redirect(login_url)
+        if not _is_admin_user(request.user):
+            return HttpResponseForbidden("دسترسی به پنل مدیریت OTA فقط برای مدیران مجاز است.")
+        return super().dispatch(request, *args, **kwargs)
+
+
+class AdminAPIMixin:
+    """الزام احراز هویت مدیر و اعتبارسنجی CSRF برای APIهای پنل وب OTA"""
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user or not request.user.is_authenticated:
+            return JsonResponse({"ok": False, "error": "احراز هویت مدیر الزامی است."}, status=401)
+        if not _is_admin_user(request.user):
+            return JsonResponse({"ok": False, "error": "شما دسترسی مدیر به این بخش ندارید."}, status=403)
+        return super().dispatch(request, *args, **kwargs)
 
 
 @method_decorator(csrf_exempt, name='dispatch')
-class StatusAPIView(View):
-    """استعلام وضعیت سرور و آدرس‌های هاست فعال"""
+class CliOrAdminUploadMixin:
+    """
+    احراز هویت اندپوینت‌های آپلود/انتشار CLI:
+    1. کلید API در هدر X-OTA-API-Key یا Authorization: Bearer <key>
+    2. توکن DRF ادمین در هدر Authorization: Token <key>
+    3. سشن مدیر لاگین‌شده با بررسی اجباری CSRF
+    """
+
+    def dispatch(self, request, *args, **kwargs):
+        configured_key = (getattr(settings, 'OTA_API_KEY', '') or '').strip()
+        provided_key = (request.headers.get('X-OTA-API-Key') or '').strip()
+        auth_header = (request.headers.get('Authorization') or '').strip()
+
+        if not provided_key and auth_header.lower().startswith('bearer '):
+            provided_key = auth_header[7:].strip()
+
+        if provided_key:
+            if configured_key and secrets.compare_digest(provided_key, configured_key):
+                return super().dispatch(request, *args, **kwargs)
+            return JsonResponse({"ok": False, "error": "کلید دسترسی OTA نامعتبر است."}, status=401)
+
+        if auth_header.lower().startswith('token '):
+            token_key = auth_header[6:].strip()
+            try:
+                from rest_framework.authtoken.models import Token
+                token = Token.objects.select_related('user').filter(key=token_key).first()
+                if token and token.user and token.user.is_active and _is_admin_user(token.user):
+                    request.user = token.user
+                    return super().dispatch(request, *args, **kwargs)
+            except Exception:
+                pass
+            return JsonResponse({"ok": False, "error": "توکن احراز هویت نامعتبر یا فاقد دسترسی مدیر است."}, status=401)
+
+        if request.user and request.user.is_authenticated:
+            if not _is_admin_user(request.user):
+                return JsonResponse({"ok": False, "error": "شما دسترسی مدیر به این بخش ندارید."}, status=403)
+            csrf_failure = CsrfViewMiddleware(lambda r: None).process_view(request, _dummy_csrf_callback, (), {})
+            if csrf_failure is not None:
+                return csrf_failure
+            return super().dispatch(request, *args, **kwargs)
+
+        return JsonResponse(
+            {"ok": False, "error": "احراز هویت الزامی است. هدر X-OTA-API-Key یا توکن مدیر ارسال کنید."},
+            status=401,
+        )
+
+
+def _extract_uploaded_file(request, field_names, default_filename: str):
+    from django.core.files.base import ContentFile
+    for name in field_names:
+        if request.FILES.get(name):
+            return request.FILES[name]
+    try:
+        content_len = int(request.META.get('CONTENT_LENGTH') or 0)
+        if content_len > 0 and len(request.body) > 0:
+            return ContentFile(request.body, name=default_filename)
+    except Exception:
+        return None
+    return None
+
+
+def _get_param(request, key: str, default=None):
+    val = request.POST.get(key)
+    if val is None or val == '':
+        val = request.GET.get(key, default)
+    return val
+
+
+class DashboardView(AdminPageMixin, View):
+    """رندر داشبورد کنترل پنل OTA تحت مسیر /ota/"""
+
+    def get(self, request, *args, **kwargs):
+        context = AppService.get_dashboard_context(request.GET.get('app_id'))
+        scheme = "https" if request.is_secure() or request.headers.get("x-forwarded-proto") == "https" else "http"
+        context.update({
+            'public_base_url': f"{scheme}://{request.get_host()}",
+            'csrf_token_value': get_csrf_token(request),
+        })
+        return render(request, "ota/dashboard.html", context)
+
+
+class StatusAPIView(AdminAPIMixin, View):
+    """استعلام وضعیت کلی سیستم OTA برای مدیران"""
 
     def get(self, request, *args, **kwargs):
         status_data = SystemService.get_status()
         return JsonResponse(status_data)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class AppsAPIView(View):
+class TelemetryAPIView(AdminAPIMixin, View):
+    """دریافت آمار تله‌متری و رویدادهای اخیر یک اپلیکیشن"""
+
+    def get(self, request, *args, **kwargs):
+        app_id = (request.GET.get('app_id') or '').strip()
+        if not app_id:
+            return JsonResponse({
+                "total_reports": 0,
+                "success_count": 0,
+                "failure_count": 0,
+                "rollback_count": 0,
+                "recent_reports": [],
+            })
+        data = PatchService.get_telemetry_summary(app_id)
+        return JsonResponse(data)
+
+
+class AppsAPIView(AdminAPIMixin, View):
     """دریافت لیست اپلیکیشن‌ها و ثبت اپ جدید"""
 
     def get(self, request, *args, **kwargs):
@@ -114,8 +207,7 @@ class AppsAPIView(View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class UpdateAppAPIView(View):
+class UpdateAppAPIView(AdminAPIMixin, View):
     """ویرایش اطلاعات و آیکون یک اپلیکیشن"""
 
     def post(self, request, *args, **kwargs):
@@ -158,8 +250,7 @@ class UpdateAppAPIView(View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class DeleteAppAPIView(View):
+class DeleteAppAPIView(AdminAPIMixin, View):
     """حذف کامل یک اپلیکیشن"""
 
     def post(self, request, *args, **kwargs):
@@ -174,8 +265,7 @@ class DeleteAppAPIView(View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class PatchesAPIView(View):
+class PatchesAPIView(AdminAPIMixin, View):
     """دریافت تاریخچه پچ‌های یک اپلیکیشن"""
 
     def get(self, request, *args, **kwargs):
@@ -186,39 +276,17 @@ class PatchesAPIView(View):
         return JsonResponse(patches, safe=False)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class UploadPatchAPIView(View):
-    """آپلود و انتشار باینری پچ جدید"""
+class UploadPatchAPIView(CliOrAdminUploadMixin, View):
+    """آپلود و انتشار باینری پچ جدید (CLI / مدیر)"""
 
     def post(self, request, *args, **kwargs):
-        app_id = (request.POST.get('app_id') or request.GET.get('app_id') or '').strip()
-        if not app_id:
-            return JsonResponse({"ok": False, "error": "شناسه برنامه (app_id) الزامی است."}, status=400)
-        version = (request.POST.get('version') or request.GET.get('version') or '').strip()
-        if not version:
-            return JsonResponse({"ok": False, "error": "شماره نسخه پچ الزامی است."}, status=400)
-        target_version_code = request.POST.get('target_version_code') or request.GET.get('target_version_code', 1)
-        target_abi = (request.POST.get('target_abi') or request.GET.get('target_abi') or 'multi').strip()
-        is_force = (request.POST.get('is_force') or request.GET.get('is_force', '0')) in ['1', 'true', True]
-        activate = (request.POST.get('activate') or request.GET.get('activate', '1')) in ['1', 'true', True]
-        release_notes = request.POST.get('notes') or request.GET.get('notes', '')
-        filename = request.POST.get('filename') or request.GET.get('filename', 'patch.zip')
+        app_id = str(_get_param(request, 'app_id', '')).strip()
+        version = str(_get_param(request, 'version', '')).strip()
+        if not app_id or not version:
+            return JsonResponse({"ok": False, "error": "شناسه برنامه (app_id) و شماره نسخه پچ الزامی هستند."}, status=400)
 
-
-        # بررسی نحوه ارسال فایل (Multipart FormData یا Binary Body)
-        file_obj = None
-        if request.FILES.get('file'):
-            file_obj = request.FILES['file']
-        elif request.FILES.get('patch'):
-            file_obj = request.FILES['patch']
-        else:
-            try:
-                content_len = int(request.META.get('CONTENT_LENGTH') or 0)
-                if content_len > 0 and len(request.body) > 0:
-                    file_obj = ContentFile(request.body, name=filename)
-            except Exception as e:
-                return JsonResponse({"ok": False, "error": f"خطا در خواندن فایل آپلود شده: {e}"}, status=400)
-
+        filename = _get_param(request, 'filename', 'patch.zip')
+        file_obj = _extract_uploaded_file(request, ('file', 'patch'), filename)
         if not file_obj:
             return JsonResponse({"ok": False, "error": "هیچ فایل پچی ارسال نشده است."}, status=400)
 
@@ -227,44 +295,64 @@ class UploadPatchAPIView(View):
                 app_id=app_id,
                 file_obj=file_obj,
                 version=version,
-                target_version_code=int(target_version_code),
-                target_abi=target_abi,
-                is_force=is_force,
-                activate=activate,
-                release_notes=release_notes
+                target_version_code=int(_get_param(request, 'target_version_code', 1)),
+                target_abi=str(_get_param(request, 'target_abi', 'multi')).strip(),
+                channel=str(_get_param(request, 'channel', 'stable')).strip(),
+                is_force=_get_param(request, 'is_force', '0') in ['1', 'true', True],
+                activate=_get_param(request, 'activate', '1') in ['1', 'true', True],
+                release_notes=_get_param(request, 'notes', ''),
             )
             return JsonResponse({
                 "ok": True,
                 "patch_id": patch.id,
                 "version": patch.version,
+                "channel": patch.channel,
                 "size_bytes": patch.size_bytes,
-                "md5": patch.md5
+                "md5": patch.md5,
             })
+        except ValueError as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
         except Exception as e:
             return JsonResponse({"ok": False, "error": str(e)}, status=500)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class ActivatePatchAPIView(View):
-    """فعال‌سازی و رول‌بک ایمن به یک نسخه از پچ"""
+class ActivatePatchAPIView(AdminAPIMixin, View):
+    """فعال‌سازی، رول‌بک ایمن به یک نسخه یا بازگشت به نسخه خام استور"""
 
     def post(self, request, *args, **kwargs):
         try:
             body = json.loads(request.body.decode('utf-8'))
             app_id = body.get('app_id')
             patch_id = int(body.get('patch_id', 0))
+            channel = body.get('channel')
 
             if not app_id:
                 return JsonResponse({"ok": False, "error": "شناسه برنامه (app_id) الزامی است."}, status=400)
 
-            PatchService.rollback_to_patch(app_id, patch_id)
+            PatchService.rollback_to_patch(app_id, patch_id, channel=channel)
             return JsonResponse({"ok": True})
         except Exception as e:
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class ToggleForceAPIView(View):
+class PromotePatchAPIView(AdminAPIMixin, View):
+    """ارتقای پچ از Beta به Stable"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            app_id = (body.get('app_id') or '').strip()
+            patch_id = int(body.get('patch_id', 0))
+            if not app_id or patch_id <= 0:
+                return JsonResponse({"ok": False, "error": "app_id و patch_id معتبر الزامی است."}, status=400)
+
+            patch = PatchService.promote_patch_to_stable(app_id, patch_id)
+            return JsonResponse({"ok": True, "patch_id": patch.id, "version": patch.version, "channel": patch.channel})
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class ToggleForceAPIView(AdminAPIMixin, View):
     """تغییر وضعیت سیاست اجباری بودن پچ"""
 
     def post(self, request, *args, **kwargs):
@@ -277,8 +365,7 @@ class ToggleForceAPIView(View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class DeletePatchAPIView(View):
+class DeletePatchAPIView(AdminAPIMixin, View):
     """حذف دائم پچ و فایل آن"""
 
     def post(self, request, *args, **kwargs):
@@ -292,12 +379,12 @@ class DeletePatchAPIView(View):
 
 
 class CheckUpdateAPIView(View):
-    """اندپوینت استعلام به‌روزرسانی برای کلاینت‌های فلاتر"""
+    """اندپوینت عمومی استعلام به‌روزرسانی برای کلاینت‌های فلاتر (Legacy GET /check)"""
 
     def get(self, request, *args, **kwargs):
         raw_app_id = (
-            request.GET.get('app_id') or 
-            request.GET.get('package_name') or 
+            request.GET.get('app_id') or
+            request.GET.get('package_name') or
             request.GET.get('id')
         )
         if not raw_app_id or not str(raw_app_id).strip():
@@ -309,51 +396,40 @@ class CheckUpdateAPIView(View):
 
         app_id = str(raw_app_id).strip()
         version_code = (
-            request.GET.get('app_version_code') or 
-            request.GET.get('version_code') or 
+            request.GET.get('app_version_code') or
+            request.GET.get('version_code') or
             request.GET.get('build_number')
         )
         current_patch = (
-            request.GET.get('current_patch') or 
-            request.GET.get('patch_version') or 
+            request.GET.get('current_patch') or
+            request.GET.get('patch_version') or
             request.GET.get('current_version')
         )
+        abi = request.GET.get('abi')
+        channel = request.GET.get('channel') or 'stable'
 
         host = request.get_host()
         scheme = "https" if request.is_secure() or request.headers.get("x-forwarded-proto") == "https" else "http"
 
-        print(f"[CheckUpdate/API] Request from {request.META.get('REMOTE_ADDR')}: app_id='{app_id}', version_code='{version_code}', current_patch='{current_patch}'")
         update_info = PatchService.check_update(
             app_id=app_id,
             version_code=version_code,
             current_patch=current_patch,
+            abi=abi,
+            channel=channel,
             host=host,
             scheme=scheme
         )
-        print(f"[CheckUpdate/API] Response: has_update={update_info.get('has_update')}, version={update_info.get('version')}, force={update_info.get('is_force')}")
         return JsonResponse(update_info)
 
 
 class DownloadPatchView(View):
-    """دانلود مستقیم و استریمی فایل باینری پچ"""
+    """دانلود مستقیم و استریمی فایل باینری پچ (عمومی برای کلاینت‌ها)"""
 
     def get(self, request, rel_path, *args, **kwargs):
-        patches_root = str(getattr(settings, 'PATCHES_ROOT', getattr(settings, 'MEDIA_ROOT', settings.BASE_DIR / 'patches')))
-        full_path = os.path.normpath(os.path.join(patches_root, rel_path))
-
-        # پیشگیری از Directory Traversal
-        if not full_path.startswith(patches_root) or not os.path.isfile(full_path):
+        full_path = PatchService.resolve_patch_download(rel_path)
+        if not full_path:
             raise Http404("فایل پچ یافت نشد.")
-
-        # افزایش شمارنده تعداد دانلود پچ
-        try:
-            from django.db.models import F
-            from .models import Patch
-            parts = rel_path.strip('/').split('/')
-            if len(parts) >= 2:
-                Patch.objects.filter(app__app_id=parts[0], version=parts[1]).update(download_count=F('download_count') + 1)
-        except Exception:
-            pass
 
         content_type, _ = mimetypes.guess_type(full_path)
         response = FileResponse(open(full_path, 'rb'), content_type=content_type or 'application/octet-stream')
@@ -363,25 +439,12 @@ class DownloadPatchView(View):
 
 
 class DownloadReleaseView(View):
-    """دانلود مستقیم و استریمی فایل باینری نصبی نیتیو (APK)"""
+    """دانلود مستقیم و استریمی فایل باینری نصبی نیتیو (APK) (عمومی برای کلاینت‌ها)"""
 
     def get(self, request, rel_path, *args, **kwargs):
-        releases_root = str(getattr(settings, 'RELEASES_ROOT', settings.BASE_DIR / 'releases'))
-        full_path = os.path.normpath(os.path.join(releases_root, rel_path))
-
-        # پیشگیری از Directory Traversal
-        if not full_path.startswith(releases_root) or not os.path.isfile(full_path):
+        full_path = ReleaseService.resolve_release_download(rel_path)
+        if not full_path:
             raise Http404("فایل نصبی یافت نشد.")
-
-        # افزایش شمارنده تعداد دانلود نسخه
-        try:
-            from django.db.models import F
-            from .models import Release
-            parts = rel_path.strip('/').split('/')
-            if len(parts) >= 2:
-                Release.objects.filter(app__app_id=parts[0], version_code=int(parts[1])).update(download_count=F('download_count') + 1)
-        except Exception:
-            pass
 
         content_type, _ = mimetypes.guess_type(full_path)
         response = FileResponse(open(full_path, 'rb'), content_type=content_type or 'application/vnd.android.package-archive')
@@ -390,8 +453,7 @@ class DownloadReleaseView(View):
         return response
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class ReleasesAPIView(View):
+class ReleasesAPIView(AdminAPIMixin, View):
     """دریافت تاریخچه نسخه‌های نصبی نیتیو یک اپلیکیشن"""
 
     def get(self, request, *args, **kwargs):
@@ -402,38 +464,21 @@ class ReleasesAPIView(View):
         return JsonResponse(releases, safe=False)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class UploadReleaseAPIView(View):
-    """آپلود و انتشار فایل نصبی نیتیو جدید (APK)"""
+class UploadReleaseAPIView(CliOrAdminUploadMixin, View):
+    """آپلود و انتشار فایل نصبی نیتیو جدید (APK) توسط CLI یا مدیر"""
 
     def post(self, request, *args, **kwargs):
-        app_id = (request.POST.get('app_id') or request.GET.get('app_id') or '').strip()
-        if not app_id:
-            return JsonResponse({"ok": False, "error": "شناسه برنامه (app_id) الزامی است."}, status=400)
+        app_id = str(_get_param(request, 'app_id', '')).strip()
+        version_name = str(_get_param(request, 'version_name', '')).strip()
+        version_code = _get_param(request, 'version_code')
+        if not app_id or not version_name or not version_code:
+            return JsonResponse(
+                {"ok": False, "error": "app_id، version_name و version_code الزامی هستند."},
+                status=400,
+            )
 
-        version_name = (request.POST.get('version_name') or request.GET.get('version_name') or '').strip()
-        version_code = request.POST.get('version_code') or request.GET.get('version_code')
-        if not version_name or not version_code:
-            return JsonResponse({"ok": False, "error": "نام نسخه (version_name) و کد بیلد نیتیو (version_code) الزامی هستند."}, status=400)
-
-        is_force = (request.POST.get('is_force') or request.GET.get('is_force', '0')) in ['1', 'true', True]
-        activate = (request.POST.get('activate') or request.GET.get('activate', '1')) in ['1', 'true', True]
-        release_notes = request.POST.get('notes') or request.GET.get('notes', '')
-        filename = request.POST.get('filename') or request.GET.get('filename', 'app-release.apk')
-
-        file_obj = None
-        if request.FILES.get('file'):
-            file_obj = request.FILES['file']
-        elif request.FILES.get('apk'):
-            file_obj = request.FILES['apk']
-        else:
-            try:
-                content_len = int(request.META.get('CONTENT_LENGTH') or 0)
-                if content_len > 0 and len(request.body) > 0:
-                    file_obj = ContentFile(request.body, name=filename)
-            except Exception as e:
-                return JsonResponse({"ok": False, "error": f"خطا در خواندن فایل آپلود شده: {e}"}, status=400)
-
+        filename = _get_param(request, 'filename', 'app-release.apk')
+        file_obj = _extract_uploaded_file(request, ('file', 'apk'), filename)
         if not file_obj:
             return JsonResponse({"ok": False, "error": "هیچ فایل نصبی (APK) ارسال نشده است."}, status=400)
 
@@ -443,24 +488,25 @@ class UploadReleaseAPIView(View):
                 file_obj=file_obj,
                 version_name=version_name,
                 version_code=int(version_code),
-                is_force=is_force,
-                activate=activate,
-                release_notes=release_notes
+                channel=str(_get_param(request, 'channel', 'stable')).strip(),
+                is_force=_get_param(request, 'is_force', '0') in ['1', 'true', True],
+                activate=_get_param(request, 'activate', '1') in ['1', 'true', True],
+                release_notes=_get_param(request, 'notes', ''),
             )
             return JsonResponse({
                 "ok": True,
                 "release_id": release.id,
                 "version_name": release.version_name,
                 "version_code": release.version_code,
+                "channel": release.channel,
                 "size_bytes": release.size_bytes,
-                "md5": release.md5
+                "md5": release.md5,
             })
         except Exception as e:
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class ActivateReleaseAPIView(View):
+class ActivateReleaseAPIView(AdminAPIMixin, View):
     """فعال‌سازی یا رول‌بک نسخه نصبی نیتیو"""
 
     def post(self, request, *args, **kwargs):
@@ -468,18 +514,41 @@ class ActivateReleaseAPIView(View):
             body = json.loads(request.body.decode('utf-8'))
             app_id = body.get('app_id')
             release_id = int(body.get('release_id', 0))
+            channel = body.get('channel')
 
             if not app_id:
                 return JsonResponse({"ok": False, "error": "شناسه برنامه (app_id) الزامی است."}, status=400)
 
-            ReleaseService.rollback_to_release(app_id, release_id)
+            ReleaseService.rollback_to_release(app_id, release_id, channel=channel)
             return JsonResponse({"ok": True})
         except Exception as e:
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class ToggleForceReleaseAPIView(View):
+class PromoteReleaseAPIView(AdminAPIMixin, View):
+    """ارتقای نسخه APK از Beta به Stable"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            app_id = (body.get('app_id') or '').strip()
+            release_id = int(body.get('release_id', 0))
+            if not app_id or release_id <= 0:
+                return JsonResponse({"ok": False, "error": "app_id و release_id معتبر الزامی است."}, status=400)
+
+            release = ReleaseService.promote_release_to_stable(app_id, release_id)
+            return JsonResponse({
+                "ok": True,
+                "release_id": release.id,
+                "version_name": release.version_name,
+                "version_code": release.version_code,
+                "channel": release.channel,
+            })
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class ToggleForceReleaseAPIView(AdminAPIMixin, View):
     """تغییر سیاست ارتقای اجباری نسخه نصبی"""
 
     def post(self, request, *args, **kwargs):
@@ -492,8 +561,7 @@ class ToggleForceReleaseAPIView(View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class DeleteReleaseAPIView(View):
+class DeleteReleaseAPIView(AdminAPIMixin, View):
     """حذف دائم نسخه نصبی نیتیو و فایل باینری آن"""
 
     def post(self, request, *args, **kwargs):
@@ -506,12 +574,10 @@ class DeleteReleaseAPIView(View):
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
-
-
 @method_decorator(csrf_exempt, name='dispatch')
 class OtaCheckV1APIView(View):
     """
-    اندپوینت استاندارد استعلام OTA کلاینت بر اساس معماری سیستم دیزاین
+    اندپوینت عمومی استعلام OTA کلاینت
     POST /api/v1/ota/check/
     """
 
@@ -533,8 +599,6 @@ class OtaCheckV1APIView(View):
         host = request.get_host()
         scheme = "https" if request.is_secure() or request.headers.get("x-forwarded-proto") == "https" else "http"
 
-        print(f"[OTA/v1/Check] Request: app='{app_id}', base='{base_release}', build={base_build_number}, abi='{abi}', current_patch='{current_patch_version}', channel='{channel}'")
-
         res_data = PatchService.check_ota_v1(
             app_id=app_id,
             base_release=base_release,
@@ -547,14 +611,13 @@ class OtaCheckV1APIView(View):
             host=host,
             scheme=scheme
         )
-        print(f"[OTA/v1/Check] Response: status={res_data.get('status')}")
         return JsonResponse(res_data)
 
 
 @method_decorator(csrf_exempt, name='dispatch')
 class OtaReportV1APIView(View):
     """
-    اندپوینت ثبت رویداد و تله‌متری کلاینت OTA
+    اندپوینت عمومی ثبت رویداد و تله‌متری کلاینت OTA
     POST /api/v1/ota/report/
     """
 
@@ -570,8 +633,6 @@ class OtaReportV1APIView(View):
         duration_ms = body.get('duration_ms')
         device_id = body.get('device_id')
 
-        print(f"📊 [OTA/Report] app='{app_id}', patch='{patch_version}', event='{event}', duration={duration_ms}ms, device='{device_id}'")
-
         try:
             PatchService.record_telemetry(
                 app_id=app_id,
@@ -585,8 +646,7 @@ class OtaReportV1APIView(View):
             return JsonResponse({"ok": False, "error": str(e)}, status=500)
 
 
-@method_decorator(csrf_exempt, name='dispatch')
-class OtaPublishV1APIView(View):
+class OtaPublishV1APIView(CliOrAdminUploadMixin, View):
     """
     اندپوینت انتشار اتوماتیک بسته پچ چندمعماری (CLI Tool Publish)
     POST /api/v1/ota/publish/
@@ -594,23 +654,31 @@ class OtaPublishV1APIView(View):
 
     def post(self, request, *args, **kwargs):
         file_obj = request.FILES.get('file') or request.FILES.get('bundle')
-        channel = request.POST.get('channel', 'stable')
+        channel = request.POST.get('channel')
+        raw_force = request.POST.get('is_force')
+        is_force = None
+        if raw_force is not None and str(raw_force).strip() != '':
+            is_force = str(raw_force).strip().lower() in ('1', 'true', 'yes')
 
         if not file_obj:
             return JsonResponse({"ok": False, "error": "فایل بسته پچ (patch_bundle.zip) یافت نشد."}, status=400)
 
         try:
-            patch = PatchService.publish_patch_bundle(file_obj, channel=channel)
+            patch = PatchService.publish_patch_bundle(file_obj, channel=channel, is_force=is_force)
             artifacts_info = [
                 {"abi": a.abi, "md5": a.md5, "size_bytes": a.file_size}
                 for a in patch.artifacts.all()
             ]
             return JsonResponse({
                 "ok": True,
+                "patch_id": patch.id,
                 "version": patch.version,
                 "channel": patch.channel,
+                "is_force": patch.is_force,
                 "base_release": patch.base_release.release_name if patch.base_release else None,
                 "artifacts": artifacts_info
             })
+        except ValueError as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
         except Exception as e:
             return JsonResponse({"ok": False, "error": str(e)}, status=500)

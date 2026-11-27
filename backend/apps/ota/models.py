@@ -5,18 +5,42 @@ from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 
 
+class DynamicPatchStorage(FileSystemStorage):
+    @property
+    def base_location(self):
+        return str(getattr(settings, 'PATCHES_ROOT', getattr(settings, 'MEDIA_ROOT', settings.BASE_DIR / 'patches')))
+
+    @property
+    def location(self):
+        return os.path.abspath(self.base_location)
+
+    @property
+    def base_url(self):
+        url = str(getattr(settings, 'PATCHES_URL', '/patches/'))
+        return url if url.endswith('/') else f"{url}/"
+
+
+class DynamicReleaseStorage(FileSystemStorage):
+    @property
+    def base_location(self):
+        return str(getattr(settings, 'RELEASES_ROOT', settings.BASE_DIR / 'releases'))
+
+    @property
+    def location(self):
+        return os.path.abspath(self.base_location)
+
+    @property
+    def base_url(self):
+        url = str(getattr(settings, 'RELEASES_URL', '/releases/'))
+        return url if url.endswith('/') else f"{url}/"
+
+
 def get_patch_storage():
-    return FileSystemStorage(
-        location=str(getattr(settings, 'PATCHES_ROOT', getattr(settings, 'MEDIA_ROOT', settings.BASE_DIR / 'patches'))),
-        base_url=str(getattr(settings, 'PATCHES_URL', '/patches/'))
-    )
+    return DynamicPatchStorage()
 
 
 def get_release_storage():
-    return FileSystemStorage(
-        location=str(getattr(settings, 'RELEASES_ROOT', settings.BASE_DIR / 'releases')),
-        base_url=str(getattr(settings, 'RELEASES_URL', '/releases/'))
-    )
+    return DynamicReleaseStorage()
 
 
 def patch_upload_path(instance, filename):
@@ -105,9 +129,19 @@ class App(models.Model):
 
     @property
     def active_patch(self):
+        return self.active_stable_patch
+
+    @property
+    def active_stable_patch(self):
         if not self.pk:
             return None
-        return self.patches.filter(status='active').first()
+        return self.patches.filter(status='active', channel='stable').order_by('-id').first()
+
+    @property
+    def active_beta_patch(self):
+        if not self.pk:
+            return None
+        return self.patches.filter(status='active', channel='beta').order_by('-id').first()
 
     @property
     def total_patches(self):
@@ -117,9 +151,19 @@ class App(models.Model):
 
     @property
     def active_release(self):
+        return self.active_stable_release
+
+    @property
+    def active_stable_release(self):
         if not self.pk:
             return None
-        return self.releases.filter(status='active').order_by('-version_code').first()
+        return self.releases.filter(status='active', channel='stable').order_by('-version_code', '-id').first()
+
+    @property
+    def active_beta_release(self):
+        if not self.pk:
+            return None
+        return self.releases.filter(status='active', channel='beta').order_by('-version_code', '-id').first()
 
     @property
     def total_releases(self):
@@ -138,6 +182,11 @@ class App(models.Model):
 
 class BaseRelease(models.Model):
     """نسخه‌های اصلی نصب‌شده از استور (مانند 1.0.0+1 یا 1.0.1+2)"""
+    CHANNEL_CHOICES = (
+        ('stable', 'عمومی (پایدار)'),
+        ('beta', 'آزمایشی (تسترها)'),
+    )
+
     app = models.ForeignKey(
         App,
         on_delete=models.CASCADE,
@@ -158,6 +207,13 @@ class BaseRelease(models.Model):
     version_string = models.CharField(
         max_length=32,
         verbose_name="نسخه نمایشی (Version String)"
+    )
+    channel = models.CharField(
+        max_length=16,
+        choices=CHANNEL_CHOICES,
+        default='stable',
+        db_index=True,
+        verbose_name="کانال انتشار"
     )
     store_url = models.CharField(
         max_length=255,
@@ -346,10 +402,12 @@ class Patch(models.Model):
         return f"{self.size_bytes} B"
 
     def activate_and_rollback(self):
+        qs = Patch.objects.filter(status='active', channel=self.channel)
         if self.app:
-            Patch.objects.filter(app=self.app, status='active').exclude(id=self.id).update(status='archived')
+            qs = qs.filter(app=self.app)
         elif self.base_release:
-            Patch.objects.filter(base_release=self.base_release, status='active').exclude(id=self.id).update(status='archived')
+            qs = qs.filter(base_release=self.base_release)
+        qs.exclude(id=self.id).update(status='archived')
         self.status = 'active'
         self.save(update_fields=['status', 'updated_at'])
 
@@ -469,6 +527,10 @@ class PatchArtifact(models.Model):
 
 
 class Release(models.Model):
+    CHANNEL_CHOICES = (
+        ('stable', 'عمومی (پایدار)'),
+        ('beta', 'آزمایشی (تسترها)'),
+    )
     STATUS_CHOICES = (
         ('active', 'فعال در کلاینت‌ها (Live)'),
         ('archived', 'آرشیو شده (نسخه‌های پیشین)'),
@@ -488,6 +550,13 @@ class Release(models.Model):
     version_code = models.PositiveIntegerField(
         db_index=True,
         verbose_name="کد بیلد نیتیو (Version Code)"
+    )
+    channel = models.CharField(
+        max_length=16,
+        choices=CHANNEL_CHOICES,
+        default='stable',
+        db_index=True,
+        verbose_name="کانال انتشار"
     )
     status = models.CharField(
         max_length=32,
@@ -569,7 +638,7 @@ class Release(models.Model):
         return f"{self.size_bytes} B"
 
     def activate_and_rollback(self):
-        Release.objects.filter(app=self.app, status='active').exclude(id=self.id).update(status='archived')
+        Release.objects.filter(app=self.app, channel=self.channel, status='active').exclude(id=self.id).update(status='archived')
         self.status = 'active'
         self.save(update_fields=['status', 'updated_at'])
 

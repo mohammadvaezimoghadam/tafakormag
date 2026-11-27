@@ -117,6 +117,7 @@ TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', config('TELEGRAM_BOT_TOKEN'
 TELEGRAM_API_URL = os.getenv('TELEGRAM_API_URL', config('TELEGRAM_API_URL', default='https://api.telegram.org/bot'))
 BALE_BOT_TOKEN = os.getenv('BALE_BOT_TOKEN', config('BALE_BOT_TOKEN', default=''))
 BOT_API_KEY = os.getenv('BOT_API_KEY', config('BOT_API_KEY', default=''))
+OTA_API_KEY = os.getenv('OTA_API_KEY', config('OTA_API_KEY', default=''))
 KAVENEGAR_API_KEY = os.getenv('KAVENEGAR_API_KEY', config('KAVENEGAR_API_KEY', default=''))
 KAVENEGAR_SENDER = os.getenv('KAVENEGAR_SENDER', config('KAVENEGAR_SENDER', default=''))
 

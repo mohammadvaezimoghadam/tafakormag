@@ -2,36 +2,19 @@
 {% load static %}
 
 {% block content %}
-  <!-- منوی کناری (Sidebar) -->
   {% include 'ota/components/sidebar.html' %}
 
-  <!-- بوم محتوا و صفحات (Content Canvas Area) -->
   <div class="pr-0 lg:pr-64 min-h-screen flex flex-col transition-all">
-    <!-- هدر بالایی (Header) -->
     {% include 'ota/components/header.html' %}
 
-    <!-- بدنه اصلی تب‌ها (Main Content Tabs) -->
     <main class="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <!-- ریبون انتخاب برنامه جاری -->
-      {% include 'ota/components/ribbon.html' %}
-
-      <!-- تب ۱: داشبورد و آمار وضعیت -->
       {% include 'ota/tabs/tab_dashboard.html' %}
-
-      <!-- تب ۲: پابلیشر و انتشار پچ دارت -->
-      {% include 'ota/tabs/tab_publisher.html' %}
-
-      <!-- تب ۳: ماتریس رول‌بک و مدیریت پچ‌ها -->
       {% include 'ota/tabs/tab_rollback.html' %}
-
-      <!-- تب ۵: مدیریت نسخه‌های نصبی نیتیو (APK Releases) -->
       {% include 'ota/tabs/tab_releases.html' %}
-
-      <!-- تب ۴: مدیریت و اتصال اپلیکیشن‌ها -->
+      {% include 'ota/tabs/tab_publisher.html' %}
       {% include 'ota/tabs/tab_apps.html' %}
     </main>
   </div>
 
-  <!-- دیالوگ‌ها و پیام‌های شناور (Modals & Toasts) -->
   {% include 'ota/components/modals.html' %}
 {% endblock %}

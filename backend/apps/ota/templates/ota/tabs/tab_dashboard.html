@@ -1,89 +1,160 @@
       <!-- ==================== VIEW 1: DASHBOARD ==================== -->
       <div id="view-dashboard" class="view-tab space-y-6">
-        
-        <!-- 3 Key Metric Cards -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-          
-          <!-- Card 1: Active Patch Status -->
+
+        <!-- Stable vs Beta Channel Cards -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+
+          <!-- Card 1: STABLE Channel (Production / Cafe Bazaar) -->
           <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
-                <span class="text-xs font-bold text-slate-500 uppercase">نسخه فعال جاری</span>
-                {% if active_patch %}
-                <span id="live-status-chip" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>فعال در کلاینت‌ها</span>
-                </span>
-                {% else %}
-                <span id="live-status-chip" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
-                  <span>بدون پچ فعال</span>
-                </span>
-                {% endif %}
+                <span class="text-xs font-extrabold text-slate-800">کانال Stable (عمومی / کافه‌بازار)</span>
+                <span class="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Stable</span>
               </div>
-              <div class="text-2xl sm:text-3xl font-black font-mono text-slate-900 my-2" dir="ltr" id="current-patch-version">{% if active_patch %}v{{ active_patch.version }}{% else %}نسخه خام استور{% endif %}</div>
-              <div class="text-xs text-slate-500 leading-relaxed truncate" id="meta-notes-text">{% if active_patch %}{{ active_patch.release_notes|default:"بدون یادداشت فنی" }}{% else %}کاربران هم‌اکنون به نسخه اصلی استور متصل هستند.{% endif %}</div>
+
+              <div class="space-y-3 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">پچ فعال:</span>
+                  <span class="font-mono font-bold text-slate-900" dir="ltr" id="stable-patch-version">{% if active_stable_patch %}v{{ active_stable_patch.version }}{% else %}نسخه خام استور{% endif %}</span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">بیلد تارگت / سیاست:</span>
+                  <span class="text-slate-700 font-semibold" id="stable-patch-meta">
+                    {% if active_stable_patch %}بیلد {{ active_stable_patch.target_version_code }} — {% if active_stable_patch.is_force %}اجباری{% else %}اختیاری{% endif %} ({{ active_stable_patch.download_count }} دانلود){% else %}-{% endif %}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">نسخه APK فعال:</span>
+                  <span class="font-mono font-bold text-slate-900" dir="ltr" id="stable-release-version">
+                    {% if active_stable_release %}v{{ active_stable_release.version_name }} (Build {{ active_stable_release.version_code }}){% else %}-{% endif %}
+                  </span>
+                </div>
+              </div>
             </div>
-            <div class="pt-4 mt-3 border-t border-slate-100 flex items-center justify-between">
-              <span class="text-[11px] text-slate-400 font-mono" id="meta-date">{% if active_patch %}{{ active_patch.created_at|date:"Y-m-d H:i" }}{% else %}-{% endif %}</span>
-              <button onclick="switchView('rollback')" class="text-xs text-blue-600 hover:text-blue-700 hover:bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200 transition-all font-bold flex items-center gap-1">
-                <span>مشاهده تاریخچه</span>
-                <span class="material-symbols-outlined text-[15px]">arrow_back</span>
+
+            <div class="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+              <button onclick="rollbackToStore('stable')" id="btn-rollback-stable-store" class="h-8 px-3 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-xs font-bold transition-colors {% if not active_stable_patch %}hidden{% endif %}">
+                بازگشت اضطراری به نسخه استور
+              </button>
+              <button onclick="switchView('rollback')" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200 transition-colors">
+                تاریخچه پچ‌ها
               </button>
             </div>
           </div>
 
-          <!-- Card 2: Update Policy -->
+          <!-- Card 2: BETA Channel (Testers / Pre-Release) -->
           <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
-                <span class="text-xs font-bold text-slate-500 uppercase">سیاست دریافت آپدیت</span>
-                <span class="material-symbols-outlined text-slate-400 text-[20px]">policy</span>
+                <span class="text-xs font-extrabold text-slate-800">کانال Beta (تسترها)</span>
+                <span class="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Beta</span>
               </div>
-              <div class="text-xl sm:text-2xl font-black text-slate-900 my-2" id="policy-chip">{% if active_patch %}{% if active_patch.is_force %}اجباری (Force Update){% else %}اختیاری (Optional){% endif %}{% else %}پیش‌فرض استور{% endif %}</div>
-              <p class="text-xs text-slate-500">نحوه برخورد اپلیکیشن کلاینت هنگام دریافت پچ</p>
-            </div>
-            <div class="pt-4 mt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-              <span>کد بیلد تارگت:</span>
-              <span class="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200" id="meta-target-code">{% if active_patch %}{{ active_patch.target_version_code }}{% else %}-{% endif %}</span>
-            </div>
-          </div>
 
-          <!-- Card 3: Storage & Check API -->
-          <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
-            <div>
-              <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
-                <span class="text-xs font-bold text-slate-500 uppercase">کل پچ‌های ذخیره‌شده</span>
-                <span class="material-symbols-outlined text-slate-400 text-[20px]">layers</span>
+              <div class="space-y-3 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">پچ فعال:</span>
+                  <span class="font-mono font-bold text-slate-900" dir="ltr" id="beta-patch-version">{% if active_beta_patch %}v{{ active_beta_patch.version }}{% else %}همگام با Stable{% endif %}</span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">بیلد تارگت / دانلود:</span>
+                  <span class="text-slate-700 font-semibold" id="beta-patch-meta">
+                    {% if active_beta_patch %}بیلد {{ active_beta_patch.target_version_code }} — {{ active_beta_patch.download_count }} دانلود{% else %}-{% endif %}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">نسخه APK بتا:</span>
+                  <span class="font-mono font-bold text-slate-900" dir="ltr" id="beta-release-version">
+                    {% if active_beta_release %}v{{ active_beta_release.version_name }} (Build {{ active_beta_release.version_code }}){% else %}-{% endif %}
+                  </span>
+                </div>
               </div>
-              <div class="text-2xl sm:text-3xl font-black text-blue-600 my-2 flex items-baseline gap-2">
-                <span id="stat-patch-count">{{ current_app.total_patches|default:0 }}</span>
-                <span class="text-xs font-bold text-slate-500">نسخه در دیتابیس</span>
-              </div>
-              <p class="text-xs text-slate-500">پایگاه داده سبک و مستقل SQLite در پوشه محلی</p>
             </div>
-            <div class="pt-4 mt-3 border-t border-slate-100 flex items-center justify-between">
-              <span class="text-xs text-slate-500">تست کلاینت:</span>
-              <a href="{% if current_app %}/check?app_id={{ current_app.app_id }}{% else %}#{% endif %}" id="stat-test-link" target="_blank" class="text-xs text-blue-600 hover:underline font-mono font-bold">{% if current_app %}/check?app_id={{ current_app.app_id }} ↗{% else %}-{% endif %}</a>
+
+            <div class="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2">
+                <button onclick="promoteActiveBetaPatch()" id="btn-promote-beta-patch" class="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors {% if not active_beta_patch %}hidden{% endif %}">
+                  تأیید و انتشار پچ در Stable
+                </button>
+                <button onclick="promoteActiveBetaRelease()" id="btn-promote-beta-release" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors {% if not active_beta_release %}hidden{% endif %}">
+                  انتشار APK در Stable
+                </button>
+              </div>
+              <button onclick="rollbackToStore('beta')" id="btn-rollback-beta-store" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200 transition-colors {% if not active_beta_patch %}hidden{% endif %}">
+                لغو پچ Beta
+              </button>
             </div>
           </div>
 
         </div>
 
+        <!-- Telemetry Summary Row -->
+        <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs space-y-4">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h2 class="text-sm font-extrabold text-slate-900">وضعیت نصب و تله‌متری کلاینت‌ها</h2>
+            <button onclick="loadTelemetry()" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-200">
+              به‌روزرسانی
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div class="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+              <span class="text-slate-500 block">کل گزارش‌ها</span>
+              <span class="text-xl font-black text-slate-900 mt-1 block" id="tel-total">{{ telemetry_summary.total_reports|default:0 }}</span>
+            </div>
+            <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+              <span class="text-emerald-700 block">نصب موفق (SUCCESS)</span>
+              <span class="text-xl font-black text-emerald-800 mt-1 block" id="tel-success">{{ telemetry_summary.success_count|default:0 }}</span>
+            </div>
+            <div class="bg-red-50 border border-red-200 rounded-xl p-3">
+              <span class="text-red-700 block">خطا (MD5 / Extract)</span>
+              <span class="text-xl font-black text-red-700 mt-1 block" id="tel-failed">{{ telemetry_summary.failure_count|default:0 }}</span>
+            </div>
+            <div class="bg-amber-50 border border-amber-200 rounded-xl p-3">
+              <span class="text-amber-800 block">رول‌بک خودکار</span>
+              <span class="text-xl font-black text-amber-800 mt-1 block" id="tel-rollback">{{ telemetry_summary.rollback_count|default:0 }}</span>
+            </div>
+          </div>
+
+          <div class="w-full overflow-x-auto">
+            <table class="w-full text-right border-collapse text-xs">
+              <thead>
+                <tr class="bg-slate-50 text-slate-600 border-b border-slate-100">
+                  <th class="py-2 px-3 font-bold">نسخه پچ</th>
+                  <th class="py-2 px-3 font-bold">رویداد</th>
+                  <th class="py-2 px-3 font-bold text-center">زمان (ms)</th>
+                  <th class="py-2 px-3 font-bold">دستگاه</th>
+                  <th class="py-2 px-3 font-bold">تاریخ</th>
+                </tr>
+              </thead>
+              <tbody id="telemetry-recent-table" class="divide-y divide-slate-100">
+                {% if telemetry_summary.recent_reports %}
+                  {% for r in telemetry_summary.recent_reports %}
+                  <tr>
+                    <td class="py-2 px-3 font-mono font-bold text-slate-800" dir="ltr">{{ r.patch_version|default:"-" }}</td>
+                    <td class="py-2 px-3 font-mono font-bold {% if r.event == 'SUCCESS' %}text-emerald-700{% elif r.event == 'ROLLBACK_TRIGGERED' %}text-amber-700{% else %}text-red-600{% endif %}">{{ r.event }}</td>
+                    <td class="py-2 px-3 text-center font-mono">{{ r.duration_ms|default:"-" }}</td>
+                    <td class="py-2 px-3 font-mono text-slate-500" dir="ltr">{{ r.device_id|default:"-" }}</td>
+                    <td class="py-2 px-3 text-slate-500 font-mono" dir="ltr">{{ r.created_at }}</td>
+                  </tr>
+                  {% endfor %}
+                {% else %}
+                  <tr><td colspan="5" class="text-center py-4 text-slate-400">هنوز گزارشی ثبت نشده است.</td></tr>
+                {% endif %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- Recent Patches Table Card -->
         <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs">
           <div class="flex items-center justify-between pb-4 mb-3 border-b border-slate-100 flex-wrap gap-2">
-            <div>
-              <h2 class="text-sm font-extrabold text-slate-900">آخرین پچ‌های ثبت‌شده</h2>
-              <p class="text-xs text-slate-500">نسخه‌های اخیر ایجاد شده برای این برنامه</p>
-            </div>
+            <h2 class="text-sm font-extrabold text-slate-900">آخرین پچ‌های ثبت‌شده</h2>
             <div class="flex items-center gap-2">
-              <button onclick="switchView('publisher')" class="h-8 px-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[16px]">add</span>
-                <span>+ انتشار پچ جدید</span>
+              <button onclick="switchView('publisher')" class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-all">
+                دستور CLI انتشار
               </button>
-              <button onclick="switchView('rollback')" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-all border border-slate-200 flex items-center gap-1">
-                <span>مدیریت تاریخچه</span>
-                <span class="material-symbols-outlined text-[15px]">arrow_back</span>
+              <button onclick="switchView('rollback')" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200 transition-all">
+                مدیریت همه پچ‌ها
               </button>
             </div>
           </div>
@@ -91,55 +162,22 @@
             <table class="w-full text-right border-collapse text-xs">
               <thead>
                 <tr class="bg-slate-50 text-slate-600 border-b border-slate-100">
-                  <th class="py-2.5 px-3 font-bold">نسخه (SemVer)</th>
+                  <th class="py-2.5 px-3 font-bold">نسخه</th>
+                  <th class="py-2.5 px-3 font-bold text-center">کانال</th>
                   <th class="py-2.5 px-3 font-bold text-center">وضعیت</th>
-                  <th class="py-2.5 px-3 font-bold text-center">دستگاه / معماری</th>
-                  <th class="py-2.5 px-3 font-bold text-center">سیاست دریافت</th>
-                  <th class="py-2.5 px-3 font-bold text-center">بیلد تارگت (سایز)</th>
+                  <th class="py-2.5 px-3 font-bold text-center">سیاست</th>
+                  <th class="py-2.5 px-3 font-bold text-center">بیلد / دانلود</th>
                   <th class="py-2.5 px-3 font-bold">تاریخ ثبت</th>
-                  <th class="py-2.5 px-3 font-bold">یادداشت تغییرات</th>
+                  <th class="py-2.5 px-3 font-bold">توضیحات</th>
                 </tr>
               </thead>
               <tbody id="dashboard-recent-table" class="divide-y divide-slate-100">
-                {% if recent_patches %}
-                  {% for p in recent_patches %}
-                  <tr class="hover:bg-slate-50/70 transition-colors">
-                    <td class="py-2.5 px-3 font-mono font-bold text-blue-600" dir="ltr">v{{ p.version }}</td>
-                    <td class="py-2.5 px-3 text-center">
-                      {% if p.is_active %}
-                      <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">فعال (Live)</span>
-                      {% else %}
-                      <span class="px-2 py-0.5 rounded text-[10px] text-slate-500 bg-slate-100 border border-slate-200">آرشیو</span>
-                      {% endif %}
-                    </td>
-                    <td class="py-2.5 px-3 text-center">
-                      {% if p.target_abi == 'arm64-v8a' %}
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200 inline-flex items-center gap-1">📱 گوشی واقعی</span>
-                      {% elif p.target_abi == 'x86_64' %}
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 inline-flex items-center gap-1">💻 امولاتور</span>
-                      {% elif p.target_abi == 'armeabi-v7a' %}
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200 inline-flex items-center gap-1">📱 ۳۲بیتی</span>
-                      {% else %}
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1">🌐 همه دستگاه‌ها</span>
-                      {% endif %}
-                    </td>
-                    <td class="py-2.5 px-3 text-center">
-                      {% if p.is_force %}<span class="text-red-600 font-bold">اجباری</span>{% else %}<span class="text-slate-500">اختیاری</span>{% endif %}
-                    </td>
-                    <td class="py-2.5 px-3 text-center font-mono">{{ p.target_version_code }} ({{ p.formatted_size }})</td>
-                    <td class="py-2.5 px-3 text-slate-500 whitespace-nowrap">{{ p.created_at|date:"Y-m-d H:i" }}</td>
-                    <td class="py-2.5 px-3 text-slate-600 truncate max-w-xs">{{ p.release_notes|default:"-" }}</td>
-                  </tr>
-                  {% endfor %}
-                {% else %}
                 <tr>
-                  <td colspan="7" class="text-center py-6 text-slate-400">هنوز هیچ پچی برای این برنامه ثبت نشده است.</td>
+                  <td colspan="7" class="text-center py-6 text-slate-400">در حال بارگذاری...</td>
                 </tr>
-                {% endif %}
               </tbody>
             </table>
           </div>
         </div>
 
       </div>
-

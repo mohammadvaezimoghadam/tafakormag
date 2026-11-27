@@ -9,7 +9,7 @@ import logging
 from typing import Optional, Dict, Any, List
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Prefetch, Q
 from django.core.files.uploadedfile import UploadedFile
 
 from .models import App, Patch, Release, BaseRelease, PatchArtifact, TelemetryReport
@@ -18,18 +18,60 @@ from .version_utils import validate_new_patch_version, compare_versions
 logger = logging.getLogger("ota.services")
 
 
+def normalize_channel(channel: Optional[str], strict: bool = False) -> str:
+    """نرمال‌سازی نام کانال انتشار ('stable' یا 'beta')"""
+    val = str(channel or '').strip().lower()
+    if not val:
+        return 'stable'
+    if val in ('stable', 'beta'):
+        return val
+    if strict:
+        raise ValueError("کانال انتشار نامعتبر است. مقادیر مجاز: stable یا beta")
+    return 'stable'
+
 
 class AppService:
     """لایه سرویس مدیریت اپلیکیشن‌های فلاتر"""
 
     @staticmethod
     def list_apps_summary() -> List[Dict[str, Any]]:
-        """دریافت لیست اپلیکیشن‌ها به همراه اطلاعات پچ فعال جاری، آخرین نسخه نصبی و تعداد کل نسخه‌ها"""
-        apps = App.objects.all().order_by('id')
+        """دریافت لیست اپلیکیشن‌ها بدون کوئری N+1 همراه با وضعیت کانال‌های Stable و Beta"""
+        apps = (
+            App.objects.all()
+            .annotate(
+                total_patches_count=Count('patches', distinct=True),
+                total_releases_count=Count('releases', distinct=True),
+            )
+            .prefetch_related(
+                Prefetch(
+                    'patches',
+                    queryset=Patch.objects.filter(status='active', channel='stable').order_by('-id'),
+                    to_attr='prefetched_stable_patches',
+                ),
+                Prefetch(
+                    'patches',
+                    queryset=Patch.objects.filter(status='active', channel='beta').order_by('-id'),
+                    to_attr='prefetched_beta_patches',
+                ),
+                Prefetch(
+                    'releases',
+                    queryset=Release.objects.filter(status='active', channel='stable').order_by('-version_code', '-id'),
+                    to_attr='prefetched_stable_releases',
+                ),
+                Prefetch(
+                    'releases',
+                    queryset=Release.objects.filter(status='active', channel='beta').order_by('-version_code', '-id'),
+                    to_attr='prefetched_beta_releases',
+                ),
+            )
+            .order_by('id')
+        )
         result = []
         for a in apps:
-            active_p = a.active_patch
-            active_r = a.active_release
+            stable_p = a.prefetched_stable_patches[0] if a.prefetched_stable_patches else None
+            beta_p = a.prefetched_beta_patches[0] if a.prefetched_beta_patches else None
+            stable_r = a.prefetched_stable_releases[0] if a.prefetched_stable_releases else None
+            beta_r = a.prefetched_beta_releases[0] if a.prefetched_beta_releases else None
             result.append({
                 "id": a.id,
                 "app_id": a.app_id,
@@ -38,14 +80,19 @@ class AppService:
                 "platform": a.platform,
                 "description": a.description,
                 "is_active": a.is_active,
-                "total_patches": a.total_patches,
-                "total_releases": a.total_releases,
+                "total_patches": a.total_patches_count,
+                "total_releases": a.total_releases_count,
                 "icon_url": a.icon_url,
-                "active_version": active_p.version if active_p else None,
-                "active_is_force": active_p.is_force if active_p else False,
-                "active_release_version": active_r.version_name if active_r else None,
-                "active_release_code": active_r.version_code if active_r else None,
-                "active_release_is_force": active_r.is_force if active_r else False,
+                "active_version": stable_p.version if stable_p else None,
+                "active_is_force": stable_p.is_force if stable_p else False,
+                "active_beta_version": beta_p.version if beta_p else None,
+                "active_beta_is_force": beta_p.is_force if beta_p else False,
+                "active_release_version": stable_r.version_name if stable_r else None,
+                "active_release_code": stable_r.version_code if stable_r else None,
+                "active_release_is_force": stable_r.is_force if stable_r else False,
+                "active_beta_release_version": beta_r.version_name if beta_r else None,
+                "active_beta_release_code": beta_r.version_code if beta_r else None,
+                "active_beta_release_is_force": beta_r.is_force if beta_r else False,
                 "created_at": a.created_at.strftime("%Y-%m-%d %H:%M:%S") if a.created_at else "",
             })
         return result
@@ -54,6 +101,44 @@ class AppService:
     @staticmethod
     def get_app_by_id(app_id: str) -> Optional[App]:
         return App.objects.filter(Q(app_id=app_id) | Q(package_name=app_id)).first()
+
+    @staticmethod
+    def get_dashboard_context(app_id: Optional[str] = None) -> Dict[str, Any]:
+        """تجمیع داده‌های صفحه داشبورد در لایه سرویس بدون منطق دیتابیسی در View"""
+        apps_list = AppService.list_apps_summary()
+        current_app = None
+        if app_id:
+            current_app = AppService.get_app_by_id(app_id.strip())
+        if not current_app and apps_list:
+            current_app = AppService.get_app_by_id(apps_list[0]['app_id'])
+        if not current_app:
+            current_app = App.objects.first()
+
+        active_stable_patch = current_app.active_stable_patch if current_app else None
+        active_beta_patch = current_app.active_beta_patch if current_app else None
+        recent_patches = current_app.patches.all().order_by('-id')[:5] if current_app else []
+        active_stable_release = current_app.active_stable_release if current_app else None
+        active_beta_release = current_app.active_beta_release if current_app else None
+        recent_releases = current_app.releases.all().order_by('-version_code', '-id')[:5] if current_app else []
+        telemetry_summary = (
+            PatchService.get_telemetry_summary(current_app.app_id)
+            if current_app
+            else {"total_reports": 0, "success_count": 0, "failure_count": 0, "rollback_count": 0, "recent_reports": []}
+        )
+
+        return {
+            'current_app': current_app,
+            'active_patch': active_stable_patch,
+            'active_stable_patch': active_stable_patch,
+            'active_beta_patch': active_beta_patch,
+            'recent_patches': recent_patches,
+            'active_release': active_stable_release,
+            'active_stable_release': active_stable_release,
+            'active_beta_release': active_beta_release,
+            'recent_releases': recent_releases,
+            'apps_list': apps_list,
+            'telemetry_summary': telemetry_summary,
+        }
 
     @staticmethod
     def create_app(
@@ -153,14 +238,50 @@ class PatchService:
 
     @staticmethod
     def get_patches_for_app(app_id: str) -> List[Dict[str, Any]]:
-        """دریافت تمام پچ‌های یک اپلیکیشن به ترتیب جدیدترین"""
-        patches = Patch.objects.filter(app__app_id=app_id).order_by('-id')
+        """دریافت تمام پچ‌های یک اپلیکیشن به ترتیب جدیدترین بدون کوئری N+1"""
+        patches = (
+            Patch.objects.filter(app__app_id=app_id)
+            .select_related('app', 'base_release')
+            .prefetch_related('artifacts')
+            .order_by('-id')
+        )
+
+        # تجمیع تله‌متری در یک کوئری واحد
+        telemetry_rows = (
+            TelemetryReport.objects.filter(app_id=app_id)
+            .values('patch_version', 'event')
+            .annotate(cnt=Count('id'))
+        )
+        telemetry_by_ver: Dict[str, Dict[str, int]] = {}
+        for row in telemetry_rows:
+            ver = row['patch_version']
+            evt = (row['event'] or '').upper()
+            bucket = telemetry_by_ver.setdefault(ver, {'success': 0, 'failed': 0, 'rollback': 0})
+            if evt == 'SUCCESS':
+                bucket['success'] += row['cnt']
+            elif evt == 'ROLLBACK_TRIGGERED':
+                bucket['rollback'] += row['cnt']
+            elif 'FAIL' in evt or 'ERROR' in evt:
+                bucket['failed'] += row['cnt']
+
         result = []
         for p in patches:
+            artifacts = [
+                {
+                    "abi": a.abi,
+                    "file_size": a.file_size,
+                    "download_count": a.download_count,
+                    "md5": a.md5,
+                }
+                for a in p.artifacts.all()
+            ]
+            t_stats = telemetry_by_ver.get(p.version, {'success': 0, 'failed': 0, 'rollback': 0})
             result.append({
                 "id": p.id,
                 "app_id": p.app.app_id,
                 "version": p.version,
+                "channel": p.channel,
+                "base_release": p.base_release.release_name if p.base_release else None,
                 "target_version_code": p.target_version_code,
                 "target_abi": getattr(p, 'target_abi', 'multi'),
                 "target_abi_display": p.get_target_abi_display() if hasattr(p, 'get_target_abi_display') else 'همه دستگاه‌ها (Multi)',
@@ -175,6 +296,8 @@ class PatchService:
                 "sha256": p.sha256,
                 "release_notes": p.release_notes,
                 "download_count": getattr(p, 'download_count', 0),
+                "artifacts": artifacts,
+                "telemetry": t_stats,
                 "created_at": p.created_at.strftime("%Y-%m-%d %H:%M:%S") if p.created_at else "",
             })
         return result
@@ -185,11 +308,12 @@ class PatchService:
         version_code: Optional[int] = None,
         current_patch: Optional[str] = None,
         abi: Optional[str] = None,
+        channel: Optional[str] = "stable",
         host: Optional[str] = None,
         scheme: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        بررسی یکپارچه و هوشمند استعلام کلاینت فلاتر:
+        بررسی یکپارچه و هوشمند استعلام کلاینت فلاتر (Legacy GET /check):
         - اولویت اول: بررسی نیاز به ارتقای نیتیو با فایل نصبی کامل (APK)
         - اولویت دوم: در صورت به‌روز بودن بیلد نیتیو، بررسی پچ دارت (OTA)
         """
@@ -200,6 +324,8 @@ class PatchService:
                 "message": f"اپلیکیشن با شناسه یا پکیج '{app_id}' یافت نشد یا غیرفعال است."
             }
 
+        effective_channel = normalize_channel(channel)
+        allowed_channels = ['beta', 'stable'] if effective_channel == 'beta' else ['stable']
         server_host = host or "localhost:8080"
         url_scheme = scheme or "http"
 
@@ -211,12 +337,17 @@ class PatchService:
                 pass
 
         # اولویت ۱: استعلام آپدیت نیتیو (فایل نصبی کامل APK)
-        active_release = app.active_release
+        active_release = (
+            app.releases.filter(status='active', channel__in=allowed_channels)
+            .order_by('-version_code', 'channel', '-id')
+            .first()
+        )
         if active_release and client_vc is not None and client_vc < active_release.version_code:
             apk_url = f"{url_scheme}://{server_host}/releases/{app.app_id}/{active_release.version_code}/{active_release.filename}"
             return {
                 "has_update": True,
                 "update_type": "native",
+                "channel": active_release.channel,
                 "app_id": app.app_id,
                 "version": active_release.version_name,
                 "version_name": active_release.version_name,
@@ -236,20 +367,21 @@ class PatchService:
         # اولویت ۲: استعلام پچ دارت (OTA Hot Update)
         active_patch = None
         client_abi = (abi or '').strip().lower() if abi else None
-        
+        patch_qs = app.patches.filter(status='active', channel__in=allowed_channels)
+
         # ۱. استعلام بر اساس کد بیلد و معماری دقیق کلاینت
         if client_vc is not None and client_abi:
-            active_patch = app.patches.filter(status='active', target_version_code=client_vc, target_abi=client_abi).first()
+            active_patch = patch_qs.filter(target_version_code=client_vc, target_abi=client_abi).order_by('-id').first()
             if not active_patch:
-                active_patch = app.patches.filter(status='active', target_version_code=client_vc, target_abi='multi').first()
-        
+                active_patch = patch_qs.filter(target_version_code=client_vc, target_abi='multi').order_by('-id').first()
+
         # ۲. استعلام فقط بر اساس کد بیلد
         if not active_patch and client_vc is not None:
-            active_patch = app.patches.filter(status='active', target_version_code=client_vc).first()
-            
-        # ۳. پچ پیش‌فرض فعال برنامه
+            active_patch = patch_qs.filter(target_version_code=client_vc).order_by('-id').first()
+
+        # ۳. پچ پیش‌فرض فعال برنامه در کانال مجاز
         if not active_patch:
-            active_patch = app.active_patch
+            active_patch = patch_qs.order_by('-id').first()
 
         if not active_patch:
             # اگر پچ فعالی در سرور وجود ندارد ولی کلاینت پچ نصب کرده دارد (رول‌بک به نسخه پایه)
@@ -276,7 +408,6 @@ class PatchService:
         # بررسی تطابق با پچ جاری کلاینت
         if current_patch:
             curr_clean = str(current_patch).strip()
-            # فقط در صورتی که کلاینت دقیقاً همین پچ فعال را داشته باشد آپدیتی نیست:
             if curr_clean == active_patch.version:
                 return {
                     "has_update": False,
@@ -289,6 +420,7 @@ class PatchService:
         return {
             "has_update": True,
             "update_type": "patch",
+            "channel": active_patch.channel,
             "app_id": app.app_id,
             "version": active_patch.version,
             "target_version_code": active_patch.target_version_code,
@@ -311,6 +443,7 @@ class PatchService:
         version: str,
         target_version_code: int = 1,
         target_abi: str = "multi",
+        channel: str = "stable",
         is_force: bool = False,
         activate: bool = True,
         release_notes: str = "",
@@ -321,6 +454,7 @@ class PatchService:
         if not app:
             raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
 
+        effective_channel = normalize_channel(channel, strict=True)
         version = version.strip()
         if not version:
             raise ValueError("شماره نسخه پچ نمی‌تواند خالی باشد.")
@@ -328,10 +462,20 @@ class PatchService:
         # اعتبارسنجی بزرگ‌تر بودن نسخه پچ جدید نسبت به نسخه‌های قبلی همین اپلیکیشن
         validate_new_patch_version(app, version)
 
+        target_vc = int(target_version_code)
+        linked_base = BaseRelease.objects.filter(app=app, build_number=target_vc).order_by('-id').first()
+
         with transaction.atomic():
-            # در صورت انتشار به عنوان پچ فعال، پچ‌های قبلی همین اپ را آرشیو کن
+            # در صورت انتشار به عنوان پچ فعال، فقط پچ‌های قبلی همین کانال و بیلد را آرشیو کن
             if activate:
-                Patch.objects.filter(app=app, status='active').update(status='archived')
+                archive_qs = Patch.objects.filter(app=app, channel=effective_channel, status='active')
+                if linked_base:
+                    archive_qs = archive_qs.filter(
+                        Q(base_release=linked_base) | Q(base_release__isnull=True, target_version_code=target_vc)
+                    )
+                else:
+                    archive_qs = archive_qs.filter(target_version_code=target_vc)
+                archive_qs.update(status='archived')
 
             # تشخیص یا تنظیم معماری هدف
             filename_lower = (file_obj.name if hasattr(file_obj, 'name') else '').lower()
@@ -346,34 +490,70 @@ class PatchService:
 
             patch = Patch(
                 app=app,
+                base_release=linked_base,
                 version=version,
-                target_version_code=int(target_version_code),
+                channel=effective_channel,
+                target_version_code=target_vc,
                 target_abi=effective_abi,
                 status='active' if activate else 'archived',
                 is_force=is_force,
                 release_notes=release_notes.strip(),
                 extra_metadata=extra_metadata or {}
             )
-            # انتساب فایل (متد save مدل، هش و مسیر را خودکار محاسبه می‌کند)
             patch.file = file_obj
             patch.filename = os.path.basename(file_obj.name) if hasattr(file_obj, 'name') else 'patch.zip'
             patch.save()
 
-            logger.info(f"Published Patch #{patch.id} (v{version}) for app {app.app_id}. Status: {patch.status}")
+            logger.info(f"Published Patch #{patch.id} (v{version}, {effective_channel}) for app {app.app_id}. Status: {patch.status}")
             return patch
 
     @staticmethod
-    def rollback_to_patch(app_id: str, patch_id: int) -> bool:
-        """رول‌بک اختصاصی و امن به یک نسخه مشخص از همین اپلیکیشن بدون قطع سایر پچ‌ها"""
+    def promote_patch_to_stable(app_id: str, patch_id: int) -> Patch:
+        """ارتقای پچ از کانال Beta به کانال Stable و آرشیو پچ پایدار قبلی"""
         app = App.objects.filter(app_id=app_id).first()
         if not app:
             raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
 
-        # اگر patch_id برابر 0 باشد، فقط تمام پچ‌های همین اپ را آرشیو می‌کند (بازگشت به نسخه استور)
+        patch = Patch.objects.filter(id=patch_id, app=app).first()
+        if not patch:
+            raise ValueError(f"پچ شماره #{patch_id} برای اپلیکیشن '{app_id}' یافت نشد.")
+
+        with transaction.atomic():
+            qs = Patch.objects.filter(app=app, channel='stable', status='active')
+            if patch.base_release:
+                qs = qs.filter(
+                    Q(base_release=patch.base_release)
+                    | Q(base_release__isnull=True, target_version_code=patch.base_release.build_number)
+                )
+            elif patch.target_version_code:
+                qs = qs.filter(
+                    Q(target_version_code=patch.target_version_code)
+                    | Q(base_release__build_number=patch.target_version_code)
+                )
+            qs.exclude(id=patch.id).update(status='archived')
+
+            patch.channel = 'stable'
+            patch.status = 'active'
+            patch.save(update_fields=['channel', 'status', 'updated_at'])
+
+        logger.info(f"Promoted Patch #{patch.id} (v{patch.version}) for app {app_id} to stable.")
+        return patch
+
+    @staticmethod
+    def rollback_to_patch(app_id: str, patch_id: int, channel: Optional[str] = None) -> bool:
+        """رول‌بک اختصاصی و امن به یک نسخه مشخص یا بازگشت اضطراری به نسخه خام استور"""
+        app = App.objects.filter(app_id=app_id).first()
+        if not app:
+            raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
+
+        # اگر patch_id برابر 0 باشد، پچ‌های فعال (در کانال مشخص یا همه کانال‌ها) را آرشیو می‌کند (بازگشت به نسخه استور)
         if patch_id == 0:
             with transaction.atomic():
-                Patch.objects.filter(app=app, status='active').update(status='archived')
-            logger.info(f"Reverted app '{app_id}' to native store version.")
+                qs = Patch.objects.filter(app=app, status='active')
+                if channel and str(channel).strip().lower() in ('stable', 'beta'):
+                    qs = qs.filter(channel=str(channel).strip().lower())
+                qs.update(status='archived')
+            logger.info(f"Reverted app '{app_id}' (channel={channel or 'all'}) to native store version.")
             return True
 
         patch = Patch.objects.filter(id=patch_id, app=app).first()
@@ -381,7 +561,7 @@ class PatchService:
             raise ValueError(f"پچ شماره #{patch_id} برای اپلیکیشن '{app_id}' یافت نشد.")
 
         patch.activate_and_rollback()
-        logger.info(f"Safely rolled back app '{app_id}' to patch #{patch_id} (v{patch.version}).")
+        logger.info(f"Safely rolled back app '{app_id}' to patch #{patch_id} (v{patch.version}, {patch.channel}).")
         return True
 
     @staticmethod
@@ -441,6 +621,8 @@ class PatchService:
         """
         server_host = host or "localhost:8080"
         url_scheme = scheme or "http"
+        effective_channel = normalize_channel(channel)
+        allowed_channels = ['beta', 'stable'] if effective_channel == 'beta' else ['stable']
         app = App.objects.filter(Q(app_id=app_id) | Q(package_name=app_id), is_active=True).first()
 
         # استخراج شماره ساخت
@@ -458,9 +640,29 @@ class PatchService:
         if not base_rel and build_num is not None:
             base_rel = BaseRelease.objects.filter(app=app, build_number=build_num).first() if app else BaseRelease.objects.filter(build_number=build_num).first()
 
-        # ۲. اولویت اول: بررسی وجود نسخه نصبی نیتیو جدیدتر (Direct APK یا Store Update)
-        active_release = app.active_release if app else Release.objects.filter(status='active').first()
-        latest_base = BaseRelease.objects.filter(app=app, is_active=True).order_by('-build_number').first() if app else BaseRelease.objects.filter(is_active=True).order_by('-build_number').first()
+        # ۲. اولویت اول: بررسی وجود نسخه نصبی نیتیو جدیدتر (Direct APK یا Store Update) بر اساس کانال کلاینت
+        if app:
+            active_release = (
+                app.releases.filter(status='active', channel__in=allowed_channels)
+                .order_by('-version_code', 'channel', '-id')
+                .first()
+            )
+            latest_base = (
+                BaseRelease.objects.filter(app=app, is_active=True, channel__in=allowed_channels)
+                .order_by('-build_number', 'channel', '-id')
+                .first()
+            )
+        else:
+            active_release = (
+                Release.objects.filter(status='active', channel__in=allowed_channels)
+                .order_by('-version_code', 'channel', '-id')
+                .first()
+            )
+            latest_base = (
+                BaseRelease.objects.filter(is_active=True, channel__in=allowed_channels)
+                .order_by('-build_number', 'channel', '-id')
+                .first()
+            )
 
         target_build = None
         if active_release:
@@ -469,12 +671,13 @@ class PatchService:
             target_build = latest_base.build_number
 
         if build_num is not None and target_build is not None and build_num < target_build:
-            logger.info(f"[OTA/v1] Client on older build ({build_num} < {target_build}). Triggering native update.")
+            logger.info(f"[OTA/v1] Client on older build ({build_num} < {target_build}, channel={effective_channel}). Triggering native update.")
             if active_release and active_release.file:
                 apk_url = f"{url_scheme}://{server_host}/releases/{app.app_id if app else 'app'}/{active_release.version_code}/{active_release.filename}"
                 return {
                     "status": "PATCH_AVAILABLE",
                     "update_type": "native",
+                    "channel": active_release.channel,
                     "has_update": True,
                     "patch": {
                         "version": active_release.version_name,
@@ -486,7 +689,8 @@ class PatchService:
                         "md5": active_release.md5,
                         "change_log": active_release.release_notes or f"نسخه جدید {active_release.version_name}",
                         "release_notes": active_release.release_notes or f"نسخه جدید {active_release.version_name}",
-                        "update_type": "native"
+                        "update_type": "native",
+                        "channel": active_release.channel,
                     }
                 }
             elif latest_base:
@@ -501,21 +705,37 @@ class PatchService:
                     }
                 }
 
-        # ۳. اولویت دوم: بررسی پچ سازگار با این Base Release (بر اساس اصل Base Release Isolation)
-        query = Q(status='active')
-        if channel:
-            query &= (Q(channel=channel) | Q(channel='stable'))
+        # ۳. اولویت دوم: بررسی پچ سازگار با این Base Release و کانال کلاینت
+        query = Q(status='active', channel__in=allowed_channels)
 
         patches_qs = Patch.objects.none()
-        if base_rel:
-            patches_qs = base_rel.patches.filter(query).order_by('-patch_number', '-id')
+        if app and base_rel:
+            patches_qs = app.patches.filter(
+                query & (Q(base_release=base_rel) | Q(base_release__isnull=True, target_version_code=base_rel.build_number))
+            ).prefetch_related('artifacts').order_by('-id')
+        elif base_rel:
+            patches_qs = base_rel.patches.filter(query).prefetch_related('artifacts').order_by('-id')
         elif app and build_num is not None:
-            patches_qs = app.patches.filter(query, target_version_code=build_num).order_by('-id')
+            patches_qs = app.patches.filter(query, target_version_code=build_num).prefetch_related('artifacts').order_by('-id')
 
-        active_patch = patches_qs.first()
+        candidate_patches = list(patches_qs)
+        active_patch = None
+        if candidate_patches:
+            active_patch = candidate_patches[0]
+            for cand in candidate_patches[1:]:
+                cmp_val = compare_versions(cand.version, active_patch.version)
+                if cmp_val > 0 or (cmp_val == 0 and cand.channel == 'beta' and active_patch.channel != 'beta'):
+                    active_patch = cand
 
         # در صورت نبود پچ فعال برای این بیلد:
         if not active_patch:
+            if current_patch_version and str(current_patch_version).strip():
+                return {
+                    "status": "ROLLBACK",
+                    "action": "rollback",
+                    "should_rollback": True,
+                    "message": "پچ‌های فعال آرشیو شده‌اند؛ بازگشت به نسخه پایه استور."
+                }
             return {
                 "status": "UP_TO_DATE",
                 "message": "اپلیکیشن شما به‌روز است."
@@ -533,15 +753,20 @@ class PatchService:
         # ۵. انتخاب فایل هماهنگ با پردازنده کلاینت (ABI)
         client_abi = (abi or '').strip().lower()
         artifact = None
-        if active_patch.artifacts.exists():
+        prefetched_artifacts = list(active_patch.artifacts.all())
+        if prefetched_artifacts:
             if client_abi:
-                artifact = active_patch.artifacts.filter(abi=client_abi).first()
+                artifact = next((a for a in prefetched_artifacts if a.abi == client_abi), None)
             if not artifact:
-                artifact = active_patch.artifacts.filter(abi='multi').first() or active_patch.artifacts.first()
+                artifact = next((a for a in prefetched_artifacts if a.abi == 'multi'), None) or prefetched_artifacts[0]
 
         if artifact and artifact.file:
-            media_prefix = getattr(settings, 'MEDIA_URL', '/media/')
-            download_url = f"{url_scheme}://{server_host}{media_prefix}{artifact.file.name}"
+            patches_prefix = str(getattr(settings, 'PATCHES_URL', '/patches/'))
+            if not patches_prefix.startswith('/'):
+                patches_prefix = '/' + patches_prefix
+            if not patches_prefix.endswith('/'):
+                patches_prefix += '/'
+            download_url = f"{url_scheme}://{server_host}{patches_prefix}{artifact.file.name.lstrip('/')}"
             md5_val = artifact.md5
             size_val = artifact.file_size
         else:
@@ -563,6 +788,7 @@ class PatchService:
         return {
             "status": "PATCH_AVAILABLE",
             "update_type": "patch",
+            "channel": active_patch.channel,
             "has_update": True,
             "patch": {
                 "version": active_patch.version,
@@ -575,12 +801,13 @@ class PatchService:
                 "is_force": active_patch.is_mandatory or active_patch.is_force,
                 "change_log": active_patch.change_log or active_patch.release_notes or f"به‌روزرسانی پچ نسخه {active_patch.version}",
                 "release_notes": active_patch.release_notes or active_patch.change_log or f"به‌روزرسانی پچ نسخه {active_patch.version}",
-                "update_type": "patch"
+                "update_type": "patch",
+                "channel": active_patch.channel,
             }
         }
 
     @staticmethod
-    def publish_patch_bundle(file_obj, channel: str = "stable") -> Patch:
+    def publish_patch_bundle(file_obj, channel: Optional[str] = None, is_force: Optional[bool] = None) -> Patch:
         """
         پردازش خودکار فایل پکیج زیپ چندمعماری (Zero-Input Multi-ABI Upload)
         - استخراج manifest.json
@@ -603,10 +830,12 @@ class PatchService:
                     manifest = json.loads(mf.read().decode('utf-8'))
 
             app_id = manifest.get('app_id', 'quran_tafakor')
-            version = manifest.get('version', '1.0.1')
-            base_rel_name = manifest.get('base_release', '1.0.0+1')
-            change_log = manifest.get('change_log', '')
-            patch_channel = manifest.get('channel', channel) or 'stable'
+            version = str(manifest.get('version', '1.0.1')).strip()
+            base_rel_name = str(manifest.get('base_release', '1.0.0+1')).strip()
+            change_log = str(manifest.get('change_log', '') or '')
+            raw_channel = (channel or '').strip() or manifest.get('channel') or 'stable'
+            patch_channel = normalize_channel(raw_channel, strict=True)
+            effective_force = bool(is_force) if is_force is not None else bool(manifest.get('is_force', False))
 
             # استخراج شماره ساخت
             build_num = 1
@@ -619,86 +848,100 @@ class PatchService:
                 except ValueError:
                     pass
 
-            app, _ = App.objects.get_or_create(
-                app_id=app_id,
-                defaults={"name": "قرآن و تفکر", "package_name": "com.qurantafakor.app"}
-            )
+            with transaction.atomic():
+                app, _ = App.objects.get_or_create(
+                    app_id=app_id,
+                    defaults={"name": "قرآن و تفکر", "package_name": "com.qurantafakor.app"}
+                )
 
-            base_rel, _ = BaseRelease.objects.get_or_create(
-                release_name=base_rel_name,
-                defaults={
-                    "app": app,
-                    "build_number": build_num,
-                    "version_string": version_str,
-                    "is_active": True
-                }
-            )
+                base_rel, _ = BaseRelease.objects.get_or_create(
+                    release_name=base_rel_name,
+                    defaults={
+                        "app": app,
+                        "build_number": build_num,
+                        "version_string": version_str,
+                        "channel": patch_channel,
+                        "is_active": True
+                    }
+                )
 
-            # آرشیو پچ‌های قبلی همین کانال و بیس
-            Patch.objects.filter(base_release=base_rel, channel=patch_channel, status='active').update(status='archived')
+                # آرشیو پچ‌های قبلی همین کانال و بیس (بدون دست زدن به کانال دیگر)
+                Patch.objects.filter(
+                    app=app, channel=patch_channel, status='active'
+                ).filter(
+                    Q(base_release=base_rel) | Q(base_release__isnull=True, target_version_code=build_num)
+                ).update(status='archived')
 
-            patch, _ = Patch.objects.get_or_create(
-                app=app,
-                base_release=base_rel,
-                version=version,
-                defaults={
-                    "channel": patch_channel,
-                    "status": "active",
-                    "change_log": change_log,
-                    "release_notes": change_log,
-                    "target_version_code": build_num,
-                    "target_abi": "multi"
-                }
-            )
-            patch.status = 'active'
-            patch.channel = patch_channel
-            patch.target_abi = 'multi'
-            patch.target_version_code = build_num
-            patch.change_log = change_log
-            patch.release_notes = change_log
-            patch.save()
-
-            # بررسی و استخراج فایل‌های هر معماری
-            primary_artifact = None
-            abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64']
-            for abi in abis:
-                # الگوهای نام‌گذاری فایل درون زیپ
-                candidate_names = [f"{abi}/patch.zip", f"{abi}/libapp.so", f"{abi}.zip"]
-                matched_name = None
-                for c in candidate_names:
-                    if c in namelist:
-                        matched_name = c
-                        break
-
-                if matched_name:
-                    file_bytes = zf.read(matched_name)
-                    hasher = hashlib.md5()
-                    hasher.update(file_bytes)
-                    md5_val = hasher.hexdigest()
-                    size_val = len(file_bytes)
-
-                    artifact, _ = PatchArtifact.objects.get_or_create(
-                        patch=patch,
-                        abi=abi,
-                        defaults={"md5": md5_val, "file_size": size_val}
+                existing_patch = Patch.objects.filter(app=app, base_release=base_rel, version=version).first()
+                if existing_patch and existing_patch.channel == 'stable' and patch_channel == 'beta':
+                    raise ValueError(
+                        f"نسخه پچ v{version} قبلاً در کانال Stable منتشر شده است؛ برای تست در Beta شماره نسخه جدیدتری انتخاب کنید."
                     )
-                    artifact.file.save(os.path.basename(matched_name), ContentFile(file_bytes), save=False)
-                    artifact.md5 = md5_val
-                    artifact.file_size = size_val
-                    artifact.save()
-                    if not primary_artifact or abi == 'arm64-v8a':
-                        primary_artifact = artifact
-                    logger.info(f"[OTA/Publish] Stored artifact {abi}: size={size_val}, md5={md5_val}")
 
-            # در صورت خالی بودن فایل اصلی پچ، ست کردن با فایل آرتیفکت اصلی برای فال‌بک مطمئن
-            if primary_artifact and primary_artifact.file:
-                patch.file = primary_artifact.file
-                patch.filename = os.path.basename(primary_artifact.file.name)
-                patch.md5 = primary_artifact.md5
-                patch.size_bytes = primary_artifact.file_size
-                patch.save(update_fields=['file', 'filename', 'md5', 'size_bytes'])
+                patch, _ = Patch.objects.get_or_create(
+                    app=app,
+                    base_release=base_rel,
+                    version=version,
+                    defaults={
+                        "channel": patch_channel,
+                        "status": "active",
+                        "is_force": effective_force,
+                        "is_mandatory": effective_force,
+                        "change_log": change_log,
+                        "release_notes": change_log,
+                        "target_version_code": build_num,
+                        "target_abi": "multi"
+                    }
+                )
+                patch.status = 'active'
+                patch.channel = patch_channel
+                patch.is_force = effective_force
+                patch.is_mandatory = effective_force
+                patch.target_abi = 'multi'
+                patch.target_version_code = build_num
+                patch.change_log = change_log
+                patch.release_notes = change_log
+                patch.save()
 
-            return patch
+                # بررسی و استخراج فایل‌های هر معماری
+                primary_artifact = None
+                abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64']
+                for abi in abis:
+                    candidate_names = [f"{abi}/patch.zip", f"{abi}/libapp.so", f"{abi}.zip"]
+                    matched_name = None
+                    for c in candidate_names:
+                        if c in namelist:
+                            matched_name = c
+                            break
+
+                    if matched_name:
+                        file_bytes = zf.read(matched_name)
+                        hasher = hashlib.md5()
+                        hasher.update(file_bytes)
+                        md5_val = hasher.hexdigest()
+                        size_val = len(file_bytes)
+
+                        artifact, _ = PatchArtifact.objects.get_or_create(
+                            patch=patch,
+                            abi=abi,
+                            defaults={"md5": md5_val, "file_size": size_val}
+                        )
+                        artifact.file.save(os.path.basename(matched_name), ContentFile(file_bytes), save=False)
+                        artifact.md5 = md5_val
+                        artifact.file_size = size_val
+                        artifact.save()
+                        if not primary_artifact or abi == 'arm64-v8a':
+                            primary_artifact = artifact
+                        logger.info(f"[OTA/Publish] Stored artifact {abi}: size={size_val}, md5={md5_val}")
+
+                if primary_artifact and primary_artifact.file:
+                    patch.file = primary_artifact.file
+                    patch.filename = os.path.basename(primary_artifact.file.name)
+                    patch.md5 = primary_artifact.md5
+                    patch.size_bytes = primary_artifact.file_size
+                    patch.save(update_fields=['file', 'filename', 'md5', 'size_bytes'])
+
+                return patch
 
     @staticmethod
     def record_telemetry(app_id: str, patch_version: str, event: str, duration_ms: Optional[int] = None, device_id: Optional[str] = None):
@@ -710,6 +953,64 @@ class PatchService:
             duration_ms=duration_ms,
             device_id=device_id or ""
         )
+
+    @staticmethod
+    def get_telemetry_summary(app_id: str, limit: int = 15) -> Dict[str, Any]:
+        """گزارش تجمیعی تله‌متری و رویدادهای اخیر یک اپلیکیشن"""
+        qs = TelemetryReport.objects.filter(app_id=app_id)
+        agg = qs.aggregate(
+            total_reports=Count('id'),
+            success_count=Count('id', filter=Q(event='SUCCESS')),
+            failure_count=Count('id', filter=Q(event__icontains='FAIL') | Q(event__icontains='ERROR')),
+            rollback_count=Count('id', filter=Q(event='ROLLBACK_TRIGGERED')),
+        )
+        recent = [
+            {
+                "id": r.id,
+                "patch_version": r.patch_version,
+                "event": r.event,
+                "duration_ms": r.duration_ms,
+                "device_id": r.device_id,
+                "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            }
+            for r in qs.order_by('-created_at')[:limit]
+        ]
+        return {
+            "total_reports": agg["total_reports"] or 0,
+            "success_count": agg["success_count"] or 0,
+            "failure_count": agg["failure_count"] or 0,
+            "rollback_count": agg["rollback_count"] or 0,
+            "recent_reports": recent,
+        }
+
+    @staticmethod
+    def resolve_patch_download(rel_path: str) -> Optional[str]:
+        """اعتبارسنجی مسیر فایل پچ و ثبت افزایش شمارنده دانلود"""
+        patches_root = os.path.abspath(str(getattr(settings, 'PATCHES_ROOT', getattr(settings, 'MEDIA_ROOT', settings.BASE_DIR / 'patches'))))
+        full_path = os.path.abspath(os.path.normpath(os.path.join(patches_root, rel_path)))
+
+        try:
+            is_inside = os.path.commonpath([patches_root, full_path]) == patches_root
+        except ValueError:
+            is_inside = False
+
+        if not is_inside or not os.path.isfile(full_path):
+            return None
+
+        try:
+            parts = rel_path.strip('/').split('/')
+            if len(parts) >= 2:
+                Patch.objects.filter(app__app_id=parts[0], version=parts[1]).update(download_count=F('download_count') + 1)
+            if len(parts) >= 4:
+                PatchArtifact.objects.filter(
+                    patch__app__app_id=parts[0],
+                    patch__version=parts[1],
+                    abi=parts[2],
+                ).update(download_count=F('download_count') + 1)
+        except Exception:
+            pass
+
+        return full_path
 
 
 class SystemService:
@@ -750,18 +1051,21 @@ class ReleaseService:
 
     @staticmethod
     def list_releases_for_app(app_id: str) -> List[Dict[str, Any]]:
-        releases = Release.objects.filter(app__app_id=app_id).order_by('-version_code')
+        releases = Release.objects.filter(app__app_id=app_id).select_related('app').order_by('-version_code', '-id')
         result = []
         for r in releases:
+            download_url = f"/releases/{r.app.app_id}/{r.version_code}/{r.filename}" if r.filename else ""
             result.append({
                 "id": r.id,
                 "app_id": r.app.app_id,
                 "version_name": r.version_name,
                 "version_code": r.version_code,
+                "channel": r.channel,
                 "status": r.status,
                 "is_active": 1 if r.is_active else 0,
                 "is_force": 1 if r.is_force else 0,
                 "filename": r.filename,
+                "download_url": download_url,
                 "size_bytes": r.size_bytes,
                 "formatted_size": r.formatted_size,
                 "download_count": r.download_count,
@@ -778,6 +1082,7 @@ class ReleaseService:
         file_obj: UploadedFile | Any,
         version_name: str,
         version_code: int,
+        channel: str = "stable",
         is_force: bool = False,
         activate: bool = True,
         release_notes: str = "",
@@ -787,6 +1092,7 @@ class ReleaseService:
         if not app:
             raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
 
+        effective_channel = normalize_channel(channel, strict=True)
         version_name = version_name.strip()
         if not version_name:
             raise ValueError("نام نسخه (version_name) نمی‌تواند خالی باشد.")
@@ -798,25 +1104,26 @@ class ReleaseService:
         except (TypeError, ValueError):
             raise ValueError("کد بیلد نیتیو (version_code) باید یک عدد معتبر باشد.")
 
-        # اعتبارسنجی بزرگ‌تر بودن version_code نسبت به نسخه‌های قبلی همین اپ
-        existing = Release.objects.filter(app=app, version_code__gt=vc)
+        # اعتبارسنجی بزرگ‌تر بودن version_code نسبت به نسخه‌های قبلی همین کانال
+        existing = Release.objects.filter(app=app, channel=effective_channel, version_code__gt=vc)
         if existing.exists():
             max_vc = max(r.version_code for r in existing)
             raise ValueError(
-                f"کد بیلد نیتیو جدید ({vc}) نمی‌تواند کمتر از بالاترین نسخه ثبت‌شده ({max_vc}) باشد."
+                f"کد بیلد نیتیو جدید ({vc}) نمی‌تواند کمتر از بالاترین نسخه ثبت‌شده در کانال {effective_channel} ({max_vc}) باشد."
             )
 
         with transaction.atomic():
             if activate:
-                Release.objects.filter(app=app, status='active').update(status='archived')
+                Release.objects.filter(app=app, channel=effective_channel, status='active').update(status='archived')
 
-            # در صورتی که نسخه‌ای با همین شماره بیلد قبلاً ثبت شده باشد آرشیو می‌شود
-            Release.objects.filter(app=app, version_code=vc).update(status='archived')
+            # در صورتی که نسخه‌ای با همین شماره بیلد و کانال قبلاً ثبت شده باشد آرشیو می‌شود
+            Release.objects.filter(app=app, channel=effective_channel, version_code=vc).update(status='archived')
 
             release = Release(
                 app=app,
                 version_name=version_name,
                 version_code=vc,
+                channel=effective_channel,
                 status='active' if activate else 'archived',
                 is_force=is_force,
                 release_notes=release_notes.strip(),
@@ -826,7 +1133,7 @@ class ReleaseService:
             release.filename = os.path.basename(file_obj.name) if hasattr(file_obj, 'name') else 'app-release.apk'
             release.save()
 
-            # همگام‌سازی خودکار با مدل BaseRelease برای معماری استاندارد شوربرد
+            # همگام‌سازی با BaseRelease فقط در همان کانال
             base_rel_name = f"{version_name}+{vc}"
             base_rel, _ = BaseRelease.objects.update_or_create(
                 release_name=base_rel_name,
@@ -834,30 +1141,81 @@ class ReleaseService:
                     'app': app,
                     'build_number': vc,
                     'version_string': version_name,
+                    'channel': effective_channel,
                     'is_active': activate
                 }
             )
             if activate:
-                BaseRelease.objects.filter(app=app).exclude(id=base_rel.id).update(is_active=False)
+                BaseRelease.objects.filter(app=app, channel=effective_channel).exclude(id=base_rel.id).update(is_active=False)
 
-            logger.info(f"Published Native Release #{release.id} (v{version_name}, Build {vc}) for app {app.app_id}.")
+            logger.info(f"Published Native Release #{release.id} (v{version_name}, Build {vc}, {effective_channel}) for app {app.app_id}.")
             return release
 
     @staticmethod
-    def rollback_to_release(app_id: str, release_id: int) -> bool:
+    def promote_release_to_stable(app_id: str, release_id: int) -> Release:
+        """ارتقای نسخه APK از کانال Beta به کانال Stable"""
+        app = App.objects.filter(app_id=app_id).first()
+        if not app:
+            raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
+
+        release = Release.objects.filter(id=release_id, app=app).first()
+        if not release:
+            raise ValueError(f"نسخه شماره #{release_id} یافت نشد.")
+
+        with transaction.atomic():
+            Release.objects.filter(app=app, channel='stable', status='active').exclude(id=release.id).update(status='archived')
+            release.channel = 'stable'
+            release.status = 'active'
+            release.save(update_fields=['channel', 'status', 'updated_at'])
+
+            base_rel_name = f"{release.version_name}+{release.version_code}"
+            base_rel, _ = BaseRelease.objects.update_or_create(
+                release_name=base_rel_name,
+                defaults={
+                    'app': app,
+                    'build_number': release.version_code,
+                    'version_string': release.version_name,
+                    'channel': 'stable',
+                    'is_active': True
+                }
+            )
+            BaseRelease.objects.filter(app=app, channel='stable').exclude(id=base_rel.id).update(is_active=False)
+
+        logger.info(f"Promoted Native Release #{release.id} (Build {release.version_code}) for app '{app_id}' to stable.")
+        return release
+
+    @staticmethod
+    def rollback_to_release(app_id: str, release_id: int, channel: Optional[str] = None) -> bool:
         app = App.objects.filter(app_id=app_id).first()
         if not app:
             raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
 
         if release_id == 0:
             with transaction.atomic():
-                Release.objects.filter(app=app, status='active').update(status='archived')
-                remaining_base = BaseRelease.objects.filter(app=app).order_by('build_number').first()
-                if remaining_base:
-                    BaseRelease.objects.filter(app=app).exclude(id=remaining_base.id).update(is_active=False)
-                    remaining_base.is_active = True
-                    remaining_base.save(update_fields=['is_active'])
-            logger.info(f"Deactivated all native releases for app '{app_id}'.")
+                qs = Release.objects.filter(app=app, status='active')
+                base_qs = BaseRelease.objects.filter(app=app)
+                ch = str(channel).strip().lower() if channel else ''
+                if ch in ('stable', 'beta'):
+                    qs = qs.filter(channel=ch)
+                    base_qs = base_qs.filter(channel=ch)
+                    release_vcs = list(Release.objects.filter(app=app, channel=ch).values_list('version_code', flat=True))
+                else:
+                    release_vcs = list(Release.objects.filter(app=app).values_list('version_code', flat=True))
+
+                qs.update(status='archived')
+                base_qs.update(is_active=False)
+
+                if ch != 'beta':
+                    store_base = (
+                        BaseRelease.objects.filter(app=app, channel='stable')
+                        .exclude(build_number__in=release_vcs)
+                        .order_by('-build_number', '-id')
+                        .first()
+                    )
+                    if store_base:
+                        store_base.is_active = True
+                        store_base.save(update_fields=['is_active'])
+            logger.info(f"Deactivated active native releases (channel={channel or 'all'}) for app '{app_id}'.")
             return True
 
         release = Release.objects.filter(id=release_id, app=app).first()
@@ -873,12 +1231,13 @@ class ReleaseService:
                     'app': app,
                     'build_number': release.version_code,
                     'version_string': release.version_name,
+                    'channel': release.channel,
                     'is_active': True
                 }
             )
-            BaseRelease.objects.filter(app=app).exclude(id=base_rel.id).update(is_active=False)
+            BaseRelease.objects.filter(app=app, channel=release.channel).exclude(id=base_rel.id).update(is_active=False)
 
-        logger.info(f"Activated native release #{release_id} (Build {release.version_code}) for app '{app_id}'.")
+        logger.info(f"Activated native release #{release_id} (Build {release.version_code}, {release.channel}) for app '{app_id}'.")
         return True
 
     @staticmethod
@@ -900,6 +1259,7 @@ class ReleaseService:
 
         app = release.app
         vc = release.version_code
+        rel_channel = release.channel
         rel_ver = f"{release.version_name} (Build {vc})"
         app_id = app.app_id
 
@@ -917,29 +1277,52 @@ class ReleaseService:
             # ۲. حذف رکورد ریلیز از دیتابیس
             release.delete()
 
-            # ۳. همگام‌سازی و پاکسازی BaseRelease متناظر
+            # ۳. همگام‌سازی و پاکسازی BaseRelease متناظر در همین کانال
             base_rel = BaseRelease.objects.filter(app=app, build_number=vc).first()
             if base_rel:
-                if not base_rel.patches.exists():
+                if not base_rel.patches.exists() and not Release.objects.filter(app=app, version_code=vc).exists():
                     base_rel.delete()
                 else:
                     base_rel.is_active = False
                     base_rel.save(update_fields=['is_active'])
 
-            # ۴. در صورت وجود نسخه قبلی، بالاترین نسخه پیشین را به عنوان نسخه فعال (active) بازگردانی کن
-            prev_release = Release.objects.filter(app=app).order_by('-version_code').first()
+            # ۴. در صورت وجود نسخه قبلی در همین کانال، بالاترین نسخه پیشین را فعال کن
+            prev_release = Release.objects.filter(app=app, channel=rel_channel).order_by('-version_code', '-id').first()
             if prev_release:
                 prev_release.status = 'active'
                 prev_release.save(update_fields=['status', 'updated_at'])
-                BaseRelease.objects.filter(app=app, build_number=prev_release.version_code).update(is_active=True)
-                BaseRelease.objects.filter(app=app).exclude(build_number=prev_release.version_code).update(is_active=False)
+                BaseRelease.objects.filter(app=app, build_number=prev_release.version_code).update(is_active=True, channel=rel_channel)
+                BaseRelease.objects.filter(app=app, channel=rel_channel).exclude(build_number=prev_release.version_code).update(is_active=False)
             else:
-                # اگر هیچ ریلیز نصبی دیگری نمانده، آخرین بیس رلیز باقی‌مانده را فعال کن
-                remaining_base = BaseRelease.objects.filter(app=app).order_by('-build_number').first()
-                if remaining_base:
-                    remaining_base.is_active = True
-                    remaining_base.save(update_fields=['is_active'])
-                    BaseRelease.objects.filter(app=app).exclude(id=remaining_base.id).update(is_active=False)
+                if rel_channel == 'stable':
+                    remaining_base = BaseRelease.objects.filter(app=app, channel='stable').order_by('-build_number').first()
+                    if remaining_base:
+                        remaining_base.is_active = True
+                        remaining_base.save(update_fields=['is_active'])
+                        BaseRelease.objects.filter(app=app, channel='stable').exclude(id=remaining_base.id).update(is_active=False)
 
-        logger.info(f"Deleted native release #{release_id} ({rel_ver}) for app {app_id} and synchronized BaseRelease.")
+        logger.info(f"Deleted native release #{release_id} ({rel_ver}, {rel_channel}) for app {app_id} and synchronized BaseRelease.")
         return True
+
+    @staticmethod
+    def resolve_release_download(rel_path: str) -> Optional[str]:
+        """اعتبارسنجی مسیر فایل APK و ثبت افزایش شمارنده دانلود"""
+        releases_root = os.path.abspath(str(getattr(settings, 'RELEASES_ROOT', settings.BASE_DIR / 'releases')))
+        full_path = os.path.abspath(os.path.normpath(os.path.join(releases_root, rel_path)))
+
+        try:
+            is_inside = os.path.commonpath([releases_root, full_path]) == releases_root
+        except ValueError:
+            is_inside = False
+
+        if not is_inside or not os.path.isfile(full_path):
+            return None
+
+        try:
+            parts = rel_path.strip('/').split('/')
+            if len(parts) >= 2:
+                Release.objects.filter(app__app_id=parts[0], version_code=int(parts[1])).update(download_count=F('download_count') + 1)
+        except Exception:
+            pass
+
+        return full_path

@@ -20,8 +20,8 @@ class AppAdmin(admin.ModelAdmin):
 
 @admin.register(BaseRelease)
 class BaseReleaseAdmin(admin.ModelAdmin):
-    list_display = ('release_name', 'version_string', 'build_number', 'is_active', 'store_url', 'created_at')
-    list_filter = ('is_active', 'app')
+    list_display = ('release_name', 'version_string', 'build_number', 'channel', 'is_active', 'store_url', 'created_at')
+    list_filter = ('channel', 'is_active', 'app')
     search_fields = ('release_name', 'version_string', 'build_number')
     readonly_fields = ('created_at',)
 
@@ -66,8 +66,8 @@ class TelemetryReportAdmin(admin.ModelAdmin):
 
 @admin.register(Release)
 class ReleaseAdmin(admin.ModelAdmin):
-    list_display = ('version_name', 'version_code', 'app', 'status', 'is_force', 'formatted_size', 'download_count', 'md5', 'created_at')
-    list_filter = ('app', 'status', 'is_force')
+    list_display = ('version_name', 'version_code', 'app', 'channel', 'status', 'is_force', 'formatted_size', 'download_count', 'md5', 'created_at')
+    list_filter = ('app', 'channel', 'status', 'is_force')
     search_fields = ('version_name', 'version_code', 'app__name', 'app__app_id', 'md5', 'release_notes')
     readonly_fields = ('size_bytes', 'md5', 'sha256', 'download_count', 'created_at', 'updated_at')
     actions = ['activate_selected_releases']
