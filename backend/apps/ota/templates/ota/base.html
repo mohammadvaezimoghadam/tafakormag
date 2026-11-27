@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}سامانه هوشمند به‌روزرسانی آنلاین | Flutter OTA Hub{% endblock %}</title>
   
-  <!-- فونت‌های بهینه‌سازی شده و آیکون‌ها (۱۰۰٪ آفلاین و محلی) -->
-  <link rel="stylesheet" href="{% static 'ota/css/fonts.css' %}">
+  <!-- فونت‌های بهینه‌سازی شده (۱۰۰٪ آفلاین و محلی) -->
+  <link rel="stylesheet" href="{% static 'ota/css/fonts.css' %}?v={{ asset_version|default:'20261127_2' }}">
   
   <style>
     /* Base font settings & fallbacks */
@@ -91,7 +91,7 @@
   </script>
 
   {% block extra_scripts %}
-  <script src="{% static 'ota/js/dashboard.js' %}"></script>
+  <script src="{% static 'ota/js/dashboard.js' %}?v={{ asset_version|default:'20261127_2' }}"></script>
   {% endblock %}
 </body>
 </html>

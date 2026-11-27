@@ -50,7 +50,38 @@ async function apiFetch(url, options = {}) {
     window.location.href = `/admin/login/?next=${encodeURIComponent(window.location.pathname)}`;
     throw new Error('نیاز به ورود مدیر');
   }
+  if (res.status === 403) {
+    throw new Error('خطای دسترسی یا توکن امنیتی (CSRF). صفحه را یک‌بار رفرش کنید.');
+  }
   return res;
+}
+
+async function parseJsonResponse(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error(`پاسخ نامعتبر از سرور (کد ${res.status})`);
+  }
+}
+
+function setButtonBusy(btn, busy, busyText) {
+  if (!btn) return;
+  if (busy) {
+    if (!btn.dataset.origText) btn.dataset.origText = btn.textContent;
+    btn.disabled = true;
+    btn.style.opacity = '0.6';
+    btn.style.cursor = 'not-allowed';
+    if (busyText) btn.textContent = busyText;
+  } else {
+    btn.disabled = false;
+    btn.style.opacity = '';
+    btn.style.cursor = '';
+    if (btn.dataset.origText) {
+      btn.textContent = btn.dataset.origText;
+      delete btn.dataset.origText;
+    }
+  }
 }
 
 function switchView(viewName, updateHistory = true) {
@@ -261,19 +292,55 @@ function updateDashboardChannelCards() {
   if (brEl) {
     brEl.textContent = betaRel ? `v${betaRel.version_name} (Build ${betaRel.version_code})` : '-';
   }
-  if (btnPromotePatch) btnPromotePatch.classList.toggle('hidden', !betaPatch);
-  if (btnPromoteRel) btnPromoteRel.classList.toggle('hidden', !betaRel);
+  if (btnPromotePatch) {
+    if (betaPatch) {
+      btnPromotePatch.classList.remove('hidden');
+      btnPromotePatch.disabled = false;
+      btnPromotePatch.style.opacity = '';
+      btnPromotePatch.style.cursor = '';
+      btnPromotePatch.className = 'h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors';
+      btnPromotePatch.textContent = 'تأیید و انتشار پچ در Stable';
+    } else if (stablePatch) {
+      btnPromotePatch.classList.remove('hidden');
+      btnPromotePatch.disabled = true;
+      btnPromotePatch.style.opacity = '0.55';
+      btnPromotePatch.style.cursor = 'not-allowed';
+      btnPromotePatch.className = 'h-8 px-3 bg-slate-200 text-slate-600 rounded-lg text-xs font-bold';
+      btnPromotePatch.textContent = 'تأیید و منتشر شده در Stable';
+    } else {
+      btnPromotePatch.classList.add('hidden');
+    }
+  }
+  if (btnPromoteRel) {
+    btnPromoteRel.classList.toggle('hidden', !betaRel);
+    if (!betaRel) {
+      setButtonBusy(btnPromoteRel, false);
+    } else {
+      btnPromoteRel.disabled = false;
+      btnPromoteRel.style.opacity = '';
+      btnPromoteRel.style.cursor = '';
+      btnPromoteRel.textContent = 'انتشار APK در Stable';
+    }
+  }
   if (btnRollbackBeta) btnRollbackBeta.classList.toggle('hidden', !betaPatch);
 }
 
-function promoteActiveBetaPatch() {
+function promoteActiveBetaPatch(btn) {
   const betaPatch = allPatchesData.find(p => p.is_active === 1 && p.channel === 'beta');
-  if (betaPatch) promotePatch(betaPatch.id, betaPatch.version);
+  if (!betaPatch) {
+    showToast('پچ فعال در کانال Beta یافت نشد.', 'error');
+    return;
+  }
+  promotePatch(betaPatch.id, betaPatch.version, btn);
 }
 
-function promoteActiveBetaRelease() {
+function promoteActiveBetaRelease(btn) {
   const betaRel = allReleasesData.find(r => r.is_active === 1 && r.channel === 'beta');
-  if (betaRel) promoteRelease(betaRel.id, betaRel.version_name);
+  if (!betaRel) {
+    showToast('نسخه APK فعال در کانال Beta یافت نشد.', 'error');
+    return;
+  }
+  promoteRelease(betaRel.id, betaRel.version_name, btn);
 }
 
 function filterPatchesTable() {
@@ -375,7 +442,7 @@ function renderPatchesTable(patches) {
         <td class="py-3 px-3 text-left whitespace-nowrap" dir="ltr">
           <div class="flex items-center gap-1.5 justify-end">
             ${isBeta ? `
-              <button class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors" onclick="promotePatchById(${p.id})">
+              <button class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors" onclick="promotePatchById(${p.id}, this)">
                 انتشار در Stable
               </button>
             ` : ''}
@@ -514,27 +581,31 @@ async function rollbackToStore(channel) {
   }
 }
 
-function promotePatchById(patchId) {
+function promotePatchById(patchId, btn) {
   const p = allPatchesData.find(x => x.id === patchId);
-  if (p) promotePatch(p.id, p.version);
+  if (p) promotePatch(p.id, p.version, btn);
 }
 
-async function promotePatch(patchId, version) {
+async function promotePatch(patchId, version, btn) {
   if (!confirm(`پچ v${version} به کانال Stable منتقل و برای همه کاربران عمومی فعال می‌شود. مطمئن هستید؟`)) return;
+  setButtonBusy(btn, true, 'در حال تأیید و انتشار...');
   try {
     const res = await apiFetch(`${BASE_PATH}/api/patches/promote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ app_id: currentAppId, patch_id: patchId })
     });
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
     if (data.ok) {
-      showToast(`پچ v${data.version} در کانال Stable منتشر شد.`, 'success');
+      if (btn) btn.textContent = 'منتشر شد در Stable';
+      showToast(`پچ v${data.version} تأیید و در کانال Stable منتشر شد!`, 'success');
       await loadApps();
     } else {
+      setButtonBusy(btn, false);
       showToast('خطا: ' + (data.error || 'نامشخص'), 'error');
     }
   } catch (e) {
+    setButtonBusy(btn, false);
     showToast('خطا: ' + e.message, 'error');
   }
 }
@@ -898,7 +969,7 @@ async function loadReleases() {
                 </a>
               ` : ''}
               ${isBeta ? `
-                <button onclick="promoteReleaseById(${r.id})" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold">
+                <button onclick="promoteReleaseById(${r.id}, this)" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold">
                   انتشار در Stable
                 </button>
               ` : ''}
@@ -940,28 +1011,32 @@ async function activateRelease(releaseId) {
   }
 }
 
-function promoteReleaseById(releaseId) {
+function promoteReleaseById(releaseId, btn) {
   const r = allReleasesData.find(x => x.id === releaseId);
-  if (r) promoteRelease(r.id, r.version_name);
+  if (r) promoteRelease(r.id, r.version_name, btn);
 }
 
-async function promoteRelease(releaseId, versionName) {
+async function promoteRelease(releaseId, versionName, btn) {
   if (!confirm(`نسخه APK v${versionName} به کانال Stable منتقل می‌شود. مطمئن هستید؟`)) return;
+  setButtonBusy(btn, true, 'در حال انتشار...');
   try {
     const res = await apiFetch(`${BASE_PATH}/api/releases/promote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ app_id: currentAppId, release_id: releaseId })
     });
-    const data = await res.json();
+    const data = await parseJsonResponse(res);
     if (data.ok) {
-      showToast(`نسخه APK v${data.version_name} در کانال Stable منتشر شد.`, 'success');
+      if (btn) btn.textContent = 'منتشر شد در Stable';
+      showToast(`نسخه APK v${data.version_name} تأیید و در کانال Stable منتشر شد!`, 'success');
       await loadApps();
     } else {
+      setButtonBusy(btn, false);
       showToast('خطا: ' + (data.error || 'نامشخص'), 'error');
     }
   } catch (e) {
-    showToast('خطای شبکه', 'error');
+    setButtonBusy(btn, false);
+    showToast('خطای شبکه: ' + e.message, 'error');
   }
 }
 

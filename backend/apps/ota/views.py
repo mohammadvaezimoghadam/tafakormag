@@ -126,6 +126,7 @@ class DashboardView(AdminPageMixin, View):
         context.update({
             'public_base_url': f"{scheme}://{request.get_host()}",
             'csrf_token_value': get_csrf_token(request),
+            'asset_version': '20261127_2',
         })
         return render(request, "ota/dashboard.html", context)
 
