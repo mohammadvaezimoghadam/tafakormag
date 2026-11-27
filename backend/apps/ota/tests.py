@@ -498,9 +498,38 @@ class OtaSecurityAndChannelTests(TestCase):
         self.assertEqual(check_res.status_code, 200)
         body = check_res.json()
         self.assertEqual(body["status"], "PATCH_AVAILABLE")
+        self.assertEqual(body["patch"]["target_version_code"], 2007)
         download_url = body["patch"]["download_url"]
         self.assertIn("/patches/", download_url)
         self.assertNotIn("/media/", download_url)
+
+        # Verify x86_64 (4000+7) and armeabi-v7a (1000+7) target_version_code offsets
+        check_x86 = self.client.post(
+            "/api/v1/ota/check/",
+            data=json.dumps({
+                "app_id": "quran_tafakor",
+                "base_release": "1.0.1+7",
+                "base_build_number": 7,
+                "abi": "x86_64",
+                "current_patch_version": "",
+                "channel": "stable",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(check_x86.json()["patch"]["target_version_code"], 4007)
+        check_arm32 = self.client.post(
+            "/api/v1/ota/check/",
+            data=json.dumps({
+                "app_id": "quran_tafakor",
+                "base_release": "1.0.1+7",
+                "base_build_number": 7,
+                "abi": "armeabi-v7a",
+                "current_patch_version": "",
+                "channel": "stable",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(check_arm32.json()["patch"]["target_version_code"], 1007)
 
         # Download via relative path works publicly and increments download_count
         rel_path = "/" + download_url.split("://", 1)[1].split("/", 1)[1]

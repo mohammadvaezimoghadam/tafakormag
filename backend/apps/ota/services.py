@@ -776,12 +776,14 @@ class PatchService:
 
         # محاسبه دقیق target_version_code بر اساس معماری پردازنده کلاینت و شماره بیلد نیتیو
         effective_build = build_num or (base_rel.build_number if base_rel else 1)
-        if client_abi == 'arm64-v8a':
-            target_vc = 2000 + effective_build if effective_build < 1000 else effective_build
-        elif client_abi == 'armeabi-v7a':
-            target_vc = 1000 + effective_build if effective_build < 1000 else effective_build
-        elif client_abi == 'x86_64':
-            target_vc = effective_build if effective_build < 1000 else (effective_build % 1000)
+        abi_offsets = {
+            'armeabi-v7a': 1000,
+            'arm64-v8a': 2000,
+            'x86_64': 4000,
+        }
+        if client_abi in abi_offsets:
+            offset = abi_offsets[client_abi]
+            target_vc = offset + effective_build if effective_build < 1000 else effective_build
         else:
             target_vc = active_patch.target_version_code or effective_build
 
