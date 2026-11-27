@@ -1,6 +1,6 @@
   <aside id="main-sidebar" class="fixed right-0 top-0 h-full w-64 bg-white z-50 flex flex-col justify-between border-l border-slate-200/80 shadow-xs transition-transform duration-300 translate-x-full lg:translate-x-0">
     <div class="flex flex-col">
-      <!-- Sidebar Title (clean, no decorative icon) -->
+      <!-- Sidebar Title -->
       <div class="h-14 px-5 flex items-center justify-between border-b border-slate-100">
         <div class="flex flex-col">
           <span class="text-sm font-extrabold text-slate-900 leading-tight">مدیریت انتشار OTA</span>
@@ -15,13 +15,16 @@
             <span>داشبورد</span>
           </button>
           <button onclick="switchView('rollback')" data-view="rollback" class="nav-link flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all text-xs font-semibold text-right w-full">
-            <span>پچ‌ها (OTA)</span>
+            <span>پچ‌ها و رول‌بک</span>
           </button>
-          <button onclick="switchView('releases')" data-view="releases" class="nav-link flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all text-xs font-semibold text-right w-full">
-            <span>نسخه‌های APK</span>
+          <button onclick="switchView('store')" data-view="store" class="nav-link flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all text-xs font-semibold text-right w-full">
+            <span>انتشار کافه‌بازار</span>
+          </button>
+          <button onclick="switchView('telemetry')" data-view="telemetry" class="nav-link flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all text-xs font-semibold text-right w-full">
+            <span>تله‌متری و شبیه‌ساز</span>
           </button>
           <button onclick="switchView('publisher')" data-view="publisher" class="nav-link flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all text-xs font-semibold text-right w-full">
-            <span>اسکریپت‌های CLI</span>
+            <span>دستور CLI انتشار</span>
           </button>
           <button onclick="switchView('apps')" data-view="apps" class="nav-link flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all text-xs font-semibold text-right w-full">
             <span>اپلیکیشن‌ها</span>

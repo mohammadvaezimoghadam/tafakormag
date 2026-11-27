@@ -14,7 +14,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 
-from .services import AppService, PatchService, SystemService, ReleaseService
+from .services import AppService, PatchService, SystemService, ReleaseService, StoreReleaseService
 
 
 def _is_admin_user(user) -> bool:
@@ -126,7 +126,7 @@ class DashboardView(AdminPageMixin, View):
         context.update({
             'public_base_url': f"{scheme}://{request.get_host()}",
             'csrf_token_value': get_csrf_token(request),
-            'asset_version': '20261127_2',
+            'asset_version': '20261127_3',
         })
         return render(request, "ota/dashboard.html", context)
 
@@ -150,9 +150,24 @@ class TelemetryAPIView(AdminAPIMixin, View):
                 "success_count": 0,
                 "failure_count": 0,
                 "rollback_count": 0,
+                "success_rate": 0,
+                "avg_duration_ms": None,
+                "unique_devices": 0,
+                "by_version": [],
                 "recent_reports": [],
             })
-        data = PatchService.get_telemetry_summary(app_id)
+        patch_version = (request.GET.get('patch_version') or '').strip() or None
+        event = (request.GET.get('event') or '').strip() or None
+        try:
+            limit = int(request.GET.get('limit') or 30)
+        except (TypeError, ValueError):
+            limit = 30
+        data = PatchService.get_telemetry_summary(
+            app_id,
+            limit=limit,
+            patch_version=patch_version,
+            event=event,
+        )
         return JsonResponse(data)
 
 
@@ -330,8 +345,57 @@ class ActivatePatchAPIView(AdminAPIMixin, View):
             if not app_id:
                 return JsonResponse({"ok": False, "error": "شناسه برنامه (app_id) الزامی است."}, status=400)
 
-            PatchService.rollback_to_patch(app_id, patch_id, channel=channel)
-            return JsonResponse({"ok": True})
+            res = PatchService.rollback_to_patch(app_id, patch_id, channel=channel)
+            return JsonResponse(res)
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class RollbackPreviousPatchAPIView(AdminAPIMixin, View):
+    """بازگشت یک پله به عقب به پچ آرشیوشده قبلی همان کانال"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            app_id = (body.get('app_id') or '').strip()
+            channel = (body.get('channel') or 'stable').strip()
+            target_vc = body.get('target_version_code')
+            if not app_id:
+                return JsonResponse({"ok": False, "error": "شناسه برنامه (app_id) الزامی است."}, status=400)
+            res = PatchService.rollback_to_previous_patch(
+                app_id=app_id,
+                channel=channel,
+                target_version_code=int(target_vc) if target_vc else None,
+            )
+            return JsonResponse(res)
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class UpdatePatchNotesAPIView(AdminAPIMixin, View):
+    """ویرایش یادداشت تغییرات یک پچ"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            patch_id = int(body.get('patch_id', 0))
+            release_notes = body.get('release_notes', '')
+            patch = PatchService.update_patch_notes(patch_id, release_notes)
+            return JsonResponse({"ok": True, "patch_id": patch.id, "release_notes": patch.release_notes})
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class SetPatchStatusAPIView(AdminAPIMixin, View):
+    """تغییر وضعیت پچ (فعال / آرشیو / غیرفعال)"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            patch_id = int(body.get('patch_id', 0))
+            status = body.get('status', '')
+            patch = PatchService.set_patch_status(patch_id, status)
+            return JsonResponse({"ok": True, "patch_id": patch.id, "status": patch.status})
         except Exception as e:
             return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
@@ -645,6 +709,131 @@ class OtaReportV1APIView(View):
             return JsonResponse({"ok": True})
         except Exception as e:
             return JsonResponse({"ok": False, "error": str(e)}, status=500)
+
+
+class StoreReleasesAPIView(AdminAPIMixin, View):
+    """لیست و ثبت/ویرایش نسخه‌های کافه‌بازار (BaseRelease)"""
+
+    def get(self, request, *args, **kwargs):
+        app_id = (request.GET.get('app_id') or '').strip()
+        if not app_id:
+            return JsonResponse([], safe=False)
+        return JsonResponse(StoreReleaseService.list_store_releases(app_id), safe=False)
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8')) if request.body else {}
+            app_id = (body.get('app_id') or '').strip()
+            store_id = body.get('id')
+            br = StoreReleaseService.save_store_release(
+                app_id=app_id,
+                version_string=body.get('version_string', ''),
+                build_number=body.get('build_number', 0),
+                channel=body.get('channel', 'beta'),
+                is_mandatory=bool(body.get('is_mandatory', False)),
+                is_active=bool(body.get('is_active', True)),
+                release_notes=body.get('release_notes', ''),
+                store_url=body.get('store_url', ''),
+                store_web_url=body.get('store_web_url', ''),
+                store_id=int(store_id) if store_id else None,
+            )
+            return JsonResponse({
+                "ok": True,
+                "id": br.id,
+                "release_name": br.release_name,
+                "version_string": br.version_string,
+                "build_number": br.build_number,
+                "channel": br.channel,
+                "is_mandatory": br.is_mandatory,
+                "is_active": br.is_active,
+            })
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class PromoteStoreReleaseAPIView(AdminAPIMixin, View):
+    """تأیید و انتقال اعلان کافه‌بازار از Beta به Stable"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            app_id = (body.get('app_id') or '').strip()
+            store_id = int(body.get('store_id', 0))
+            if not app_id or store_id <= 0:
+                return JsonResponse({"ok": False, "error": "app_id و store_id معتبر الزامی است."}, status=400)
+            br = StoreReleaseService.promote_to_stable(app_id, store_id)
+            return JsonResponse({"ok": True, "id": br.id, "release_name": br.release_name, "channel": br.channel})
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class ToggleStoreReleaseActiveAPIView(AdminAPIMixin, View):
+    """فعال یا غیرفعال‌سازی یک نسخه استور کافه‌بازار"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            store_id = int(body.get('store_id', 0))
+            is_active = StoreReleaseService.toggle_active(store_id)
+            return JsonResponse({"ok": True, "is_active": is_active})
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class ToggleStoreReleaseMandatoryAPIView(AdminAPIMixin, View):
+    """تغییر وضعیت اجباری یا اختیاری بودن آپدیت کافه‌بازار"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            store_id = int(body.get('store_id', 0))
+            is_mandatory = StoreReleaseService.toggle_mandatory(store_id)
+            return JsonResponse({"ok": True, "is_mandatory": is_mandatory})
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class DeleteStoreReleaseAPIView(AdminAPIMixin, View):
+    """حذف نسخه استور کافه‌بازار (در صورت نداشتن پچ متصل)"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+            store_id = int(body.get('store_id', 0))
+            StoreReleaseService.delete_store_release(store_id)
+            return JsonResponse({"ok": True})
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
+
+
+class SimulateCheckAPIView(AdminAPIMixin, View):
+    """شبیه‌ساز زنده استعلام کلاینت OTA برای آزمایش سناریوها از داخل پنل"""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            body = json.loads(request.body.decode('utf-8')) if request.body else {}
+            app_id = (body.get('app_id') or 'quran_tafakor').strip()
+            abi = (body.get('abi') or 'arm64-v8a').strip()
+            channel = (body.get('channel') or 'stable').strip()
+            base_build_number = body.get('base_build_number')
+            base_release = (body.get('base_release') or '').strip() or None
+            current_patch_version = (body.get('current_patch_version') or '').strip()
+
+            host = request.get_host()
+            scheme = "https" if request.is_secure() or request.headers.get("x-forwarded-proto") == "https" else "http"
+            res = PatchService.check_ota_v1(
+                app_id=app_id,
+                base_release=base_release,
+                base_build_number=int(base_build_number) if base_build_number not in (None, '') else None,
+                abi=abi,
+                current_patch_version=current_patch_version,
+                channel=channel,
+                host=host,
+                scheme=scheme,
+            )
+            return JsonResponse({"ok": True, "request": body, "response": res})
+        except Exception as e:
+            return JsonResponse({"ok": False, "error": str(e)}, status=400)
 
 
 class OtaPublishV1APIView(CliOrAdminUploadMixin, View):

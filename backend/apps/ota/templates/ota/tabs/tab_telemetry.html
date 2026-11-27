@@ -1,0 +1,113 @@
+      <!-- ==================== VIEW 4: TELEMETRY & SIMULATOR ==================== -->
+      <div id="view-telemetry" class="view-tab hidden space-y-6">
+
+        <!-- Live OTA Check Simulator -->
+        <div class="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs space-y-4">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-100 flex-wrap gap-2">
+            <div>
+              <h2 class="text-sm font-extrabold text-slate-900">شبیه‌ساز زنده استعلام کلاینت (POST /api/v1/ota/check/)</h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">بررسی فوری اینکه گوشی کاربر با تنظیمات مشخص چه پاسخی از سرور می‌گیرد.</p>
+            </div>
+            <button onclick="runOtaSimulator(this)" class="h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold">
+              اجرای تست
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div class="flex flex-col gap-1">
+              <label class="text-slate-700 font-bold">کانال کلاینت</label>
+              <select id="sim-channel" class="h-9 px-2.5 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-semibold">
+                <option value="stable">stable (کاربر عمومی)</option>
+                <option value="beta">beta (تسترها)</option>
+              </select>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-slate-700 font-bold">معماری پردازنده (ABI)</label>
+              <select id="sim-abi" class="h-9 px-2.5 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-mono" dir="ltr">
+                <option value="arm64-v8a">arm64-v8a (گوشی واقعی)</option>
+                <option value="x86_64">x86_64 (امولاتور)</option>
+                <option value="armeabi-v7a">armeabi-v7a (۳۲ بیتی)</option>
+              </select>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-slate-700 font-bold">بیلد پایه کلاینت</label>
+              <input id="sim-build" type="number" value="7" min="1" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-mono" dir="ltr">
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-slate-700 font-bold">پچ فعلی روی گوشی (اختیاری)</label>
+              <input id="sim-patch" type="text" placeholder="خالی یا مثلاً 1.0.2" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-mono" dir="ltr">
+            </div>
+          </div>
+
+          <div id="sim-result-box" class="hidden space-y-2">
+            <div class="flex items-center gap-2 text-xs">
+              <span class="text-slate-500 font-bold">نتیجه:</span>
+              <span id="sim-status-badge" class="px-2.5 py-0.5 rounded font-mono font-bold"></span>
+            </div>
+            <pre id="sim-json-output" dir="ltr" class="bg-slate-950 text-slate-200 rounded-xl p-4 font-mono text-xs overflow-x-auto max-h-80 overflow-y-auto"></pre>
+          </div>
+        </div>
+
+        <!-- Per-Patch Telemetry Breakdown -->
+        <div class="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs space-y-4">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h2 class="text-sm font-extrabold text-slate-900">آمار سلامت به تفکیک نسخه پچ</h2>
+          </div>
+          <div class="w-full overflow-x-auto">
+            <table class="w-full text-right border-collapse text-xs">
+              <thead>
+                <tr class="bg-slate-50 text-slate-600 border-b border-slate-100">
+                  <th class="py-2 px-3 font-bold">نسخه پچ</th>
+                  <th class="py-2 px-3 font-bold text-center">کل گزارش‌ها</th>
+                  <th class="py-2 px-3 font-bold text-center">موفق</th>
+                  <th class="py-2 px-3 font-bold text-center">خطا</th>
+                  <th class="py-2 px-3 font-bold text-center">رول‌بک</th>
+                  <th class="py-2 px-3 font-bold text-center">نرخ موفقیت</th>
+                  <th class="py-2 px-3 font-bold text-center">میانگین نصب</th>
+                </tr>
+              </thead>
+              <tbody id="telemetry-version-table" class="divide-y divide-slate-100">
+                <tr><td colspan="7" class="text-center py-6 text-slate-400">در حال بارگذاری...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Filterable Event Log -->
+        <div class="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs space-y-4">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-100 flex-wrap gap-3">
+            <h2 class="text-sm font-extrabold text-slate-900">لاگ رویدادهای دستگاه‌ها</h2>
+            <div class="flex items-center gap-2 flex-wrap">
+              <select id="tel-filter-version" onchange="loadTelemetry()" class="h-8 px-2.5 bg-slate-50 text-slate-800 text-xs rounded-lg border border-slate-200 font-mono" dir="ltr">
+                <option value="all">همه نسخه‌ها</option>
+              </select>
+              <select id="tel-filter-event" onchange="loadTelemetry()" class="h-8 px-2.5 bg-slate-50 text-slate-800 text-xs rounded-lg border border-slate-200 font-semibold">
+                <option value="all">همه رویدادها</option>
+                <option value="SUCCESS">SUCCESS</option>
+                <option value="FAILED">خطاها (FAILED / ERROR)</option>
+                <option value="ROLLBACK_TRIGGERED">ROLLBACK_TRIGGERED</option>
+              </select>
+              <button onclick="loadTelemetry(this)" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-200">
+                به‌روزرسانی
+              </button>
+            </div>
+          </div>
+          <div class="w-full overflow-x-auto">
+            <table class="w-full text-right border-collapse text-xs">
+              <thead>
+                <tr class="bg-slate-50 text-slate-600 border-b border-slate-100">
+                  <th class="py-2 px-3 font-bold">نسخه پچ</th>
+                  <th class="py-2 px-3 font-bold">رویداد</th>
+                  <th class="py-2 px-3 font-bold text-center">زمان (ms)</th>
+                  <th class="py-2 px-3 font-bold">دستگاه</th>
+                  <th class="py-2 px-3 font-bold">تاریخ</th>
+                </tr>
+              </thead>
+              <tbody id="telemetry-full-table" class="divide-y divide-slate-100">
+                <tr><td colspan="5" class="text-center py-6 text-slate-400">در حال بارگذاری...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>

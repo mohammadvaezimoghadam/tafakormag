@@ -20,9 +20,9 @@ class AppAdmin(admin.ModelAdmin):
 
 @admin.register(BaseRelease)
 class BaseReleaseAdmin(admin.ModelAdmin):
-    list_display = ('release_name', 'version_string', 'build_number', 'channel', 'is_active', 'store_url', 'created_at')
-    list_filter = ('channel', 'is_active', 'app')
-    search_fields = ('release_name', 'version_string', 'build_number')
+    list_display = ('release_name', 'version_string', 'build_number', 'channel', 'is_mandatory', 'is_active', 'store_url', 'created_at')
+    list_filter = ('channel', 'is_mandatory', 'is_active', 'app')
+    search_fields = ('release_name', 'version_string', 'build_number', 'release_notes')
     readonly_fields = ('created_at',)
 
 

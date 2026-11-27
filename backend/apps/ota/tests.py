@@ -8,7 +8,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import resolve
 from rest_framework.authtoken.models import Token
 from apps.ota.models import App, BaseRelease, Patch, PatchArtifact, Release, TelemetryReport
-from apps.ota.services import AppService, PatchService, ReleaseService
+from apps.ota.services import AppService, PatchService, ReleaseService, StoreReleaseService
 
 
 class OtaLifecycleTests(TestCase):
@@ -21,12 +21,11 @@ class OtaLifecycleTests(TestCase):
             is_active=True
         )
 
-    def test_native_apk_priority_over_current_patch(self):
+    def test_store_update_priority_over_current_patch(self):
         """
-        تست باگ اصلی گزارش‌شده توسط کاربر:
         کاربر روی بیلد ۱ است و پچ فعال 1.0.14 را نصب دارد.
-        فایل نصبی جدید APK بیلد ۲ روی سرور منتشر شده است.
-        سرور باید حتماً آپدیت نیتیو (فایل نصبی بیلد ۲) را به کاربر برگرداند نه UP_TO_DATE!
+        نسخه جدیدتر کافه‌بازار (BaseRelease بیلد ۲) فعال شده است.
+        سرور باید به‌جای پچ، پاسخ STORE_UPDATE_REQUIRED (لینک کافه‌بازار) برگرداند!
         """
         base_v1 = BaseRelease.objects.create(
             app=self.app,
@@ -42,18 +41,17 @@ class OtaLifecycleTests(TestCase):
             patch_number=14,
             status="active"
         )
-
-        dummy_apk = SimpleUploadedFile("app-release.apk", b"PKtestapkpayload", content_type="application/vnd.android.package-archive")
-        ReleaseService.publish_release(
-            app_id="quran_tafakor",
-            file_obj=dummy_apk,
-            version_name="1.0.1",
-            version_code=2,
-            activate=True,
-            release_notes="نسخه جدید ۱.۰.۱"
+        BaseRelease.objects.create(
+            app=self.app,
+            release_name="1.0.1+2",
+            build_number=2,
+            version_string="1.0.1",
+            channel="stable",
+            is_mandatory=True,
+            release_notes="آپدیت مهم از کافه‌بازار",
+            is_active=True
         )
 
-        # استعلام کلاینت
         res = PatchService.check_ota_v1(
             app_id="quran_tafakor",
             base_release="1.0.0+1",
@@ -61,12 +59,11 @@ class OtaLifecycleTests(TestCase):
             current_patch_version="1.0.14"
         )
 
-        self.assertEqual(res["status"], "PATCH_AVAILABLE")
-        self.assertEqual(res["update_type"], "native")
-        self.assertTrue(res["has_update"])
-        self.assertEqual(res["patch"]["version"], "1.0.1")
-        self.assertEqual(res["patch"]["target_version_code"], 2)
-        self.assertIn("/releases/quran_tafakor/2/", res["patch"]["download_url"])
+        self.assertEqual(res["status"], "STORE_UPDATE_REQUIRED")
+        self.assertEqual(res["store"]["latest_version"], "1.0.1")
+        self.assertTrue(res["store"]["is_mandatory"])
+        self.assertEqual(res["store"]["message"], "آپدیت مهم از کافه‌بازار")
+        self.assertIn("bazaar://", res["store"]["store_url"])
 
     def test_client_on_latest_build_is_up_to_date_when_no_patch(self):
         """
@@ -203,16 +200,16 @@ class OtaLifecycleTests(TestCase):
 
     def test_http_api_v1_ota_check_endpoint(self):
         """
-        تست سطح HTTP اندپوینت POST /api/v1/ota/check/ شبیه‌ساز درخواست دقیق کلاینت فلاتر
+        تست سطح HTTP اندپوینت POST /api/v1/ota/check/ برای هدایت اختیاری به کافه‌بازار
         """
-        dummy_apk = SimpleUploadedFile("app-release.apk", b"PKtestapkpayload", content_type="application/vnd.android.package-archive")
-        ReleaseService.publish_release(
-            app_id="quran_tafakor",
-            file_obj=dummy_apk,
-            version_name="1.0.1",
-            version_code=2,
-            activate=True,
-            release_notes="نسخه جدید ۱.۰.۱"
+        BaseRelease.objects.create(
+            app=self.app,
+            release_name="1.0.1+2",
+            build_number=2,
+            version_string="1.0.1",
+            channel="stable",
+            is_mandatory=False,
+            is_active=True,
         )
 
         payload = {
@@ -234,10 +231,9 @@ class OtaLifecycleTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data["status"], "PATCH_AVAILABLE")
-        self.assertEqual(data["update_type"], "native")
-        self.assertEqual(data["patch"]["version"], "1.0.1")
-        self.assertEqual(data["patch"]["target_version_code"], 2)
+        self.assertEqual(data["status"], "STORE_UPDATE_REQUIRED")
+        self.assertEqual(data["store"]["latest_version"], "1.0.1")
+        self.assertFalse(data["store"]["is_mandatory"])
 
     def test_delete_release_cleans_up_baserelease_and_prevents_fake_store_update(self):
         """
@@ -372,7 +368,7 @@ class OtaSecurityAndChannelTests(TestCase):
         self.assertNotContains(res_ota_admin, "apk-drop-zone")
         self.assertNotContains(res_ota_admin, "SQLite")
         self.assertContains(res_ota_admin, "publish_patch.py")
-        self.assertContains(res_ota_admin, "upload_apk_release.py")
+        self.assertNotContains(res_ota_admin, "upload_apk_release.py")
 
     def test_dashboard_apis_require_admin_and_enforce_csrf(self):
         csrf_client = Client(enforce_csrf_checks=True)
@@ -622,19 +618,26 @@ class OtaSecurityAndChannelTests(TestCase):
         )
         self.assertEqual(res_beta_after["status"], "UP_TO_DATE")
 
-    def test_beta_apk_release_does_not_affect_stable_clients_until_promoted(self):
-        # Publish beta APK build 8 while Bazaar stable is build 7
-        beta_apk = SimpleUploadedFile("beta8.apk", b"PK_BETA_8", content_type="application/vnd.android.package-archive")
-        rel_beta = ReleaseService.publish_release(
-            app_id="quran_tafakor",
-            file_obj=beta_apk,
-            version_name="1.0.2",
-            version_code=8,
-            channel="beta",
-            activate=True,
+    def test_beta_store_release_does_not_affect_stable_until_promoted(self):
+        # Register beta Store BaseRelease build 8 while Bazaar stable is build 7
+        self.client.force_login(self.admin_user)
+        create_res = self.client.post(
+            "/ota/api/store_releases",
+            data=json.dumps({
+                "app_id": "quran_tafakor",
+                "version_string": "1.0.2",
+                "build_number": 8,
+                "channel": "beta",
+                "is_mandatory": False,
+                "is_active": True,
+                "release_notes": "نسخه جدید روی کافه‌بازار",
+            }),
+            content_type="application/json",
         )
+        self.assertEqual(create_res.status_code, 200)
+        store_id = create_res.json()["id"]
 
-        # Stable client on build 7 must NOT get beta APK or STORE_UPDATE_REQUIRED
+        # Stable client on build 7 must NOT get beta Store update
         res_stable = PatchService.check_ota_v1(
             app_id="quran_tafakor",
             base_release="1.0.1+7",
@@ -643,33 +646,88 @@ class OtaSecurityAndChannelTests(TestCase):
         )
         self.assertEqual(res_stable["status"], "UP_TO_DATE")
 
-        # Beta client on build 7 DOES get native APK build 8
+        # Beta client on build 7 DOES get Cafe Bazaar redirect with custom notes & optional flag
         res_beta = PatchService.check_ota_v1(
             app_id="quran_tafakor",
             base_release="1.0.1+7",
             base_build_number=7,
             channel="beta",
         )
-        self.assertEqual(res_beta["status"], "PATCH_AVAILABLE")
-        self.assertEqual(res_beta["update_type"], "native")
-        self.assertEqual(res_beta["patch"]["target_version_code"], 8)
+        self.assertEqual(res_beta["status"], "STORE_UPDATE_REQUIRED")
+        self.assertEqual(res_beta["store"]["latest_version"], "1.0.2")
+        self.assertFalse(res_beta["store"]["is_mandatory"])
+        self.assertEqual(res_beta["store"]["message"], "نسخه جدید روی کافه‌بازار")
 
-        # Release list includes download_url and channel
-        releases = ReleaseService.list_releases_for_app("quran_tafakor")
-        self.assertEqual(len(releases), 1)
-        self.assertEqual(releases[0]["channel"], "beta")
-        self.assertIn("/releases/quran_tafakor/8/", releases[0]["download_url"])
+        # Toggle mandatory
+        self.client.post(
+            "/ota/api/store_releases/toggle_mandatory",
+            data=json.dumps({"store_id": store_id}),
+            content_type="application/json",
+        )
 
-        # Promote beta APK to stable
-        ReleaseService.promote_release_to_stable("quran_tafakor", rel_beta.id)
+        # Promote beta Store BaseRelease to stable
+        prom_res = self.client.post(
+            "/ota/api/store_releases/promote",
+            data=json.dumps({"app_id": "quran_tafakor", "store_id": store_id}),
+            content_type="application/json",
+        )
+        self.assertEqual(prom_res.status_code, 200)
+
         res_stable_after = PatchService.check_ota_v1(
             app_id="quran_tafakor",
             base_release="1.0.1+7",
             base_build_number=7,
             channel="stable",
         )
-        self.assertEqual(res_stable_after["status"], "PATCH_AVAILABLE")
-        self.assertEqual(res_stable_after["update_type"], "native")
+        self.assertEqual(res_stable_after["status"], "STORE_UPDATE_REQUIRED")
+        self.assertTrue(res_stable_after["store"]["is_mandatory"])
+
+    def test_quick_rollback_to_previous_patch_and_simulator_and_notes(self):
+        # Create another base release (build 8) with its own patch to verify isolation
+        base_v8 = BaseRelease.objects.create(
+            app=self.app,
+            release_name="1.0.2+8",
+            build_number=8,
+            version_string="1.0.2",
+            channel="stable",
+            is_active=False,
+        )
+        PatchService.publish_patch_bundle(self._build_bundle_zip(version="1.0.2", channel="stable"), channel="stable")
+        PatchService.publish_patch_bundle(self._build_bundle_zip(version="1.0.3", channel="stable"), channel="stable")
+        PatchService.publish_patch_bundle(
+            self._build_bundle_zip(version="1.0.4", channel="stable", base_release="1.0.2+8"),
+            channel="stable",
+        )
+
+        self.client.force_login(self.admin_user)
+        # Update notes & test simulator on build 7 with current patch 1.0.3 -> UP_TO_DATE
+        sim_res = self.client.post(
+            "/ota/api/simulate",
+            data=json.dumps({
+                "app_id": "quran_tafakor",
+                "channel": "stable",
+                "abi": "arm64-v8a",
+                "base_build_number": 7,
+                "current_patch_version": "1.0.3",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(sim_res.status_code, 200)
+        self.assertEqual(sim_res.json()["response"]["status"], "UP_TO_DATE")
+
+        # Quick rollback build 7 stable from 1.0.3 -> 1.0.2
+        rb_res = self.client.post(
+            "/ota/api/patches/rollback_previous",
+            data=json.dumps({"app_id": "quran_tafakor", "channel": "stable", "target_version_code": 7}),
+            content_type="application/json",
+        )
+        self.assertEqual(rb_res.status_code, 200)
+        self.assertEqual(rb_res.json()["version"], "1.0.2")
+
+        # Build 8's active patch (1.0.4) must remain active!
+        self.assertEqual(Patch.objects.get(version="1.0.4").status, "active")
+        self.assertEqual(Patch.objects.get(version="1.0.2").status, "active")
+        self.assertEqual(Patch.objects.get(version="1.0.3").status, "archived")
 
     def test_emergency_rollback_to_store_version_triggers_client_rollback(self):
         bundle = self._build_bundle_zip(version="1.0.2", channel="stable")
@@ -719,5 +777,18 @@ class OtaSecurityAndChannelTests(TestCase):
         with self.assertNumQueries(5):
             summary = AppService.list_apps_summary()
         self.assertEqual(len(summary), 6)
+
+        # Verify zero N+1 in StoreReleaseService.list_store_releases
+        for b in range(2, 6):
+            BaseRelease.objects.create(
+                app=self.app,
+                release_name=f"1.0.{b}+{b+10}",
+                build_number=b + 10,
+                version_string=f"1.0.{b}",
+                channel="stable",
+            )
+        with self.assertNumQueries(1):
+            stores = StoreReleaseService.list_store_releases("quran_tafakor")
+        self.assertEqual(len(stores), 5)
 
 

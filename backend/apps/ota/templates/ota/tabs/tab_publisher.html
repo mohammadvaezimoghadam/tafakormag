@@ -1,79 +1,65 @@
-<!-- ==================== VIEW 2: CLI SCRIPTS REFERENCE ==================== -->
+<!-- ==================== VIEW 5: CLI GENERATOR ==================== -->
 <div id="view-publisher" class="view-tab hidden space-y-5">
 
-  <!-- 1. Patch CLI Command -->
+  <!-- Interactive Patch CLI Generator -->
   <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs space-y-4">
     <div class="flex items-center justify-between border-b border-slate-100 pb-3 flex-wrap gap-2">
-      <h2 class="text-sm font-extrabold text-slate-900">۱. انتشار پچ جدید (tool/publish_patch.py)</h2>
+      <h2 class="text-sm font-extrabold text-slate-900">۱. سازنده دستور انتشار پچ (tool/publish_patch.py)</h2>
       <span class="text-[11px] font-mono text-slate-500" dir="ltr">POST /api/v1/ota/publish/</span>
     </div>
 
-    <div class="space-y-3">
-      <div>
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-xs font-bold text-amber-800">انتشار روی کانال Beta (پیشنهادی برای تست قبل از انتشار
-            عمومی):</span>
-          <button onclick="copyCliText('cli-patch-beta', this)"
-            class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200">کپی</button>
-        </div>
-        <pre id="cli-patch-beta" dir="ltr"
-          class="bg-slate-950 text-slate-200 rounded-xl p-3.5 font-mono text-xs overflow-x-auto select-all">python tool/publish_patch.py --version 1.0.2 --channel beta --notes "تغییرات نسخه جدید" --server {{ public_base_url }}</pre>
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      <div class="flex flex-col gap-1">
+        <label class="text-slate-700 font-bold">نسخه پچ جدید</label>
+        <input id="cli-gen-version" type="text" value="{{ suggested_next_version|default:'1.0.4' }}" oninput="updateCliCommands()" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-mono" dir="ltr">
       </div>
-
-      <div>
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-xs font-bold text-emerald-800">انتشار مستقیم روی کانال Stable:</span>
-          <button onclick="copyCliText('cli-patch-stable', this)"
-            class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200">کپی</button>
-        </div>
-        <pre id="cli-patch-stable" dir="ltr"
-          class="bg-slate-950 text-slate-200 rounded-xl p-3.5 font-mono text-xs overflow-x-auto select-all">python tool/publish_patch.py --version 1.0.2 --channel stable --notes "تغییرات نسخه جدید" --server {{ public_base_url }}</pre>
+      <div class="flex flex-col gap-1">
+        <label class="text-slate-700 font-bold">کانال انتشار</label>
+        <select id="cli-gen-channel" onchange="updateCliCommands()" class="h-9 px-2.5 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-semibold">
+          <option value="beta">beta (پیشنهادی برای تست)</option>
+          <option value="stable">stable (مستقیم عمومی)</option>
+        </select>
+      </div>
+      <div class="flex flex-col gap-1">
+        <label class="text-slate-700 font-bold">بیلد پایه (Base Release)</label>
+        <input id="cli-gen-base" type="text" placeholder="خودکار از pubspec" oninput="updateCliCommands()" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-mono" dir="ltr">
+      </div>
+      <div class="flex flex-col gap-1">
+        <label class="text-slate-700 font-bold">یادداشت تغییرات</label>
+        <input id="cli-gen-notes" type="text" value="رفع ایرادات و بهبود عملکرد" oninput="updateCliCommands()" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200">
       </div>
     </div>
 
-    <p class="text-[11px] text-slate-500 font-mono" dir="ltr">
-      Flags: --skip-build | --force | --base-release 1.0.1+7 | --api-key &lt;OTA_API_KEY&gt; (or env OTA_API_KEY)
-    </p>
+    <div class="flex items-center gap-5 flex-wrap text-xs text-slate-700">
+      <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+        <input type="checkbox" id="cli-gen-force" onchange="updateCliCommands()">
+        <span>به‌روزرسانی اجباری (--force)</span>
+      </label>
+      <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+        <input type="checkbox" id="cli-gen-skip-build" onchange="updateCliCommands()">
+        <span>بدون بیلد مجدد (--skip-build)</span>
+      </label>
+      <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+        <input type="checkbox" id="cli-gen-pack-only" onchange="updateCliCommands()">
+        <span>فقط بسته‌بندی (--pack-only)</span>
+      </label>
+    </div>
+
+    <div>
+      <div class="flex items-center justify-between mb-1.5">
+        <span class="text-xs font-bold text-slate-700">دستور آماده اجرا در پوشه پروژه فلاتر:</span>
+        <button onclick="copyCliText('cli-patch-generated', this)"
+          class="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold">کپی دستور</button>
+      </div>
+      <pre id="cli-patch-generated" dir="ltr"
+        class="bg-slate-950 text-slate-200 rounded-xl p-3.5 font-mono text-xs overflow-x-auto select-all">python tool/publish_patch.py --version {{ suggested_next_version|default:'1.0.4' }} --channel beta --notes "رفع ایرادات و بهبود عملکرد" --server {{ public_base_url }}</pre>
+    </div>
   </div>
 
-  <!-- 2. Native APK CLI Command -->
-  <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs space-y-4">
-    <div class="flex items-center justify-between border-b border-slate-100 pb-3 flex-wrap gap-2">
-      <h2 class="text-sm font-extrabold text-slate-900">۲. انتشار فایل نصبی APK (tool/upload_apk_release.py)</h2>
-      <span class="text-[11px] font-mono text-slate-500" dir="ltr">POST /api/releases/upload</span>
-    </div>
-
-    <div class="space-y-3">
-      <div>
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-xs font-bold text-amber-800">آپلود APK در کانال Beta:</span>
-          <button onclick="copyCliText('cli-apk-beta', this)"
-            class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200">کپی</button>
-        </div>
-        <pre id="cli-apk-beta" dir="ltr"
-          class="bg-slate-950 text-slate-200 rounded-xl p-3.5 font-mono text-xs overflow-x-auto select-all">python tool/upload_apk_release.py --version 1.0.2 --code 8 --channel beta --notes "نسخه جدید" --server {{ public_base_url }}</pre>
-      </div>
-
-      <div>
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-xs font-bold text-emerald-800">آپلود APK در کانال Stable:</span>
-          <button onclick="copyCliText('cli-apk-stable', this)"
-            class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200">کپی</button>
-        </div>
-        <pre id="cli-apk-stable" dir="ltr"
-          class="bg-slate-950 text-slate-200 rounded-xl p-3.5 font-mono text-xs overflow-x-auto select-all">python tool/upload_apk_release.py --version 1.0.2 --code 8 --channel stable --notes "نسخه جدید" --server {{ public_base_url }}</pre>
-      </div>
-    </div>
-
-    <p class="text-[11px] text-slate-500 font-mono" dir="ltr">
-      Flags: --apk path/to/app.apk | --force | --no-activate | --api-key &lt;OTA_API_KEY&gt; (or env OTA_API_KEY)
-    </p>
-  </div>
-
-  <!-- 3. Beta Tester APK Build Command -->
+  <!-- Beta Tester APK Build Command -->
   <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs space-y-3">
     <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-      <h2 class="text-sm font-extrabold text-slate-900">۳. بیلد APK مخصوص تسترهای کانال Beta</h2>
+      <h2 class="text-sm font-extrabold text-slate-900">۲. بیلد APK مخصوص گوشی تسترهای کانال Beta</h2>
       <button onclick="copyCliText('cli-build-beta', this)"
         class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200">کپی</button>
     </div>

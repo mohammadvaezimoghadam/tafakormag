@@ -1,6 +1,21 @@
   <!-- Modals & Toasts Container -->
   <div class="fixed bottom-6 left-6 z-50 flex flex-col gap-2 pointer-events-none" id="toast-container"></div>
 
+  <!-- Modal: Confirm Action -->
+  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center hidden" id="confirm-action-modal">
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-md shadow-2xl text-right">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-3">
+        <span id="confirm-modal-title" class="text-base text-slate-900 font-extrabold">تأیید عملیات</span>
+        <button class="text-slate-400 hover:text-slate-700 text-xs font-bold px-2 py-1" onclick="resolveConfirmModal(false)" type="button">بستن</button>
+      </div>
+      <p id="confirm-modal-message" class="text-xs text-slate-700 leading-relaxed mb-5"></p>
+      <div class="flex justify-end gap-2">
+        <button class="px-4 py-2 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg text-xs font-semibold" onclick="resolveConfirmModal(false)" type="button">انصراف</button>
+        <button id="confirm-modal-ok" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs" onclick="resolveConfirmModal(true)" type="button">تأیید</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: App Switcher -->
   <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center hidden" id="app-switcher-modal">
     <div class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-md shadow-2xl text-right">
@@ -86,5 +101,92 @@
           <button class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs" type="submit">ذخیره تغییرات</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Create / Edit Cafe Bazaar Store Release -->
+  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center hidden" id="store-release-modal">
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-lg shadow-2xl text-right">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+        <span id="store-modal-title" class="text-base text-slate-900 font-extrabold">ثبت نسخه جدید کافه‌بازار</span>
+        <button class="text-slate-400 hover:text-slate-700 text-xs font-bold px-2 py-1" onclick="closeStoreReleaseModal()" type="button">بستن</button>
+      </div>
+      <form class="flex flex-col gap-3" onsubmit="submitStoreRelease(event)">
+        <input type="hidden" id="input-store-id">
+        <div class="grid grid-cols-2 gap-3">
+          <div class="flex flex-col gap-1">
+            <label class="text-xs text-slate-800 font-bold">نسخه نمایشی *</label>
+            <input id="input-store-version" type="text" required placeholder="1.0.2" class="w-full px-3 py-2 bg-slate-50 text-slate-900 text-xs font-mono rounded-lg border border-slate-200" dir="ltr">
+          </div>
+          <div class="flex flex-col gap-1">
+            <label class="text-xs text-slate-800 font-bold">شماره بیلد پایه *</label>
+            <input id="input-store-build" type="number" required min="1" placeholder="8" class="w-full px-3 py-2 bg-slate-50 text-slate-900 text-xs font-mono rounded-lg border border-slate-200" dir="ltr">
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="flex flex-col gap-1">
+            <label class="text-xs text-slate-800 font-bold">کانال</label>
+            <select id="input-store-channel" class="w-full h-9 px-2.5 bg-slate-50 text-slate-900 text-xs rounded-lg border border-slate-200 font-semibold">
+              <option value="beta">Beta (تست اعلان قبل از انتشار عمومی)</option>
+              <option value="stable">Stable (عمومی برای همه کاربران)</option>
+            </select>
+          </div>
+          <div class="flex flex-col justify-end gap-2 pb-1 text-xs">
+            <label class="inline-flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+              <input type="checkbox" id="input-store-mandatory">
+              <span>به‌روزرسانی اجباری (بدون دکمه بعداً)</span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+              <input type="checkbox" id="input-store-active" checked>
+              <span>فعال باشد (نمایش به بیلدهای قدیمی‌تر)</span>
+            </label>
+          </div>
+        </div>
+        <div class="flex flex-col gap-1">
+          <label class="text-xs text-slate-800 font-bold">متن پیام در دیالوگ کافه‌بازار (اختیاری)</label>
+          <textarea id="input-store-notes" rows="2" placeholder="مثلاً: نسخه جدید با امکانات تازه در کافه‌بازار منتشر شد." class="w-full px-3 py-2 bg-slate-50 text-slate-900 text-xs rounded-lg border border-slate-200"></textarea>
+        </div>
+        <div class="flex flex-col gap-1">
+          <label class="text-xs text-slate-800 font-bold">لینک مستقیم کافه‌بازار</label>
+          <input id="input-store-url" type="text" class="w-full px-3 py-2 bg-slate-50 text-slate-900 text-xs font-mono rounded-lg border border-slate-200" dir="ltr">
+        </div>
+        <div class="flex flex-col gap-1">
+          <label class="text-xs text-slate-800 font-bold">لینک وب کافه‌بازار</label>
+          <input id="input-store-web-url" type="text" class="w-full px-3 py-2 bg-slate-50 text-slate-900 text-xs font-mono rounded-lg border border-slate-200" dir="ltr">
+        </div>
+        <div class="flex justify-end gap-2 mt-2">
+          <button class="px-4 py-2 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded-lg text-xs font-semibold" onclick="closeStoreReleaseModal()" type="button">انصراف</button>
+          <button id="btn-submit-store-release" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs" type="submit">ذخیره نسخه کافه‌بازار</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Patch Notes -->
+  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center hidden" id="edit-patch-notes-modal">
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-md shadow-2xl text-right">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+        <span class="text-base text-slate-900 font-extrabold">ویرایش یادداشت تغییرات پچ <span id="notes-patch-ver" class="font-mono text-blue-600" dir="ltr"></span></span>
+        <button class="text-slate-400 hover:text-slate-700 text-xs font-bold px-2 py-1" onclick="closeEditPatchNotesModal()" type="button">بستن</button>
+      </div>
+      <form class="flex flex-col gap-3.5" onsubmit="submitPatchNotes(event)">
+        <input type="hidden" id="input-notes-patch-id">
+        <textarea id="input-notes-patch-text" rows="4" class="w-full px-3 py-2 bg-slate-50 text-slate-900 text-xs rounded-lg border border-slate-200 focus:outline-none focus:border-blue-500" placeholder="توضیحات تغییرات این پچ..."></textarea>
+        <div class="flex justify-end gap-2">
+          <button class="px-4 py-2 bg-slate-100 text-slate-600 hover:bg-slate-200 rounded-lg text-xs font-semibold" onclick="closeEditPatchNotesModal()" type="button">انصراف</button>
+          <button id="btn-save-patch-notes" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-xs" type="submit">ذخیره یادداشت</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Patch Artifacts & MD5 Details -->
+  <div class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center hidden" id="patch-details-modal">
+    <div class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-xl shadow-2xl text-right">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+        <span class="text-base text-slate-900 font-extrabold">جزئیات پچ <span id="detail-patch-title" class="font-mono text-blue-600" dir="ltr"></span></span>
+        <button class="text-slate-400 hover:text-slate-700 text-xs font-bold px-2 py-1" onclick="closePatchDetailsModal()" type="button">بستن</button>
+      </div>
+      <div id="detail-patch-body" class="space-y-3 text-xs max-h-80 overflow-y-auto"></div>
     </div>
   </div>

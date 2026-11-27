@@ -225,8 +225,18 @@ class BaseRelease(models.Model):
         default='https://cafebazaar.ir/app/com.qurantafakor.app',
         verbose_name="آدرس وب استور"
     )
+    is_mandatory = models.BooleanField(
+        default=False,
+        verbose_name="به‌روزرسانی اجباری استور"
+    )
+    release_notes = models.TextField(
+        blank=True,
+        default='',
+        verbose_name="پیام و توضیحات هدایت به استور"
+    )
     is_active = models.BooleanField(
         default=True,
+        db_index=True,
         verbose_name="فعال"
     )
     created_at = models.DateTimeField(
@@ -405,8 +415,16 @@ class Patch(models.Model):
         qs = Patch.objects.filter(status='active', channel=self.channel)
         if self.app:
             qs = qs.filter(app=self.app)
-        elif self.base_release:
-            qs = qs.filter(base_release=self.base_release)
+        if self.base_release:
+            qs = qs.filter(
+                models.Q(base_release=self.base_release)
+                | models.Q(base_release__isnull=True, target_version_code=self.base_release.build_number)
+            )
+        elif self.target_version_code:
+            qs = qs.filter(
+                models.Q(target_version_code=self.target_version_code)
+                | models.Q(base_release__build_number=self.target_version_code)
+            )
         qs.exclude(id=self.id).update(status='archived')
         self.status = 'active'
         self.save(update_fields=['status', 'updated_at'])

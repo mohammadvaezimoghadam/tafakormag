@@ -9,7 +9,7 @@ import logging
 from typing import Optional, Dict, Any, List
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, F, Prefetch, Q
+from django.db.models import Avg, Count, F, Prefetch, Q
 from django.core.files.uploadedfile import UploadedFile
 
 from .models import App, Patch, Release, BaseRelease, PatchArtifact, TelemetryReport
@@ -30,17 +30,35 @@ def normalize_channel(channel: Optional[str], strict: bool = False) -> str:
     return 'stable'
 
 
+def suggest_next_patch_version(app: Optional[App]) -> str:
+    """پیشنهاد خودکار شماره نسخه بعدی پچ بر اساس آخرین نسخه ثبت‌شده"""
+    if not app:
+        return "1.0.1"
+    versions = list(app.patches.values_list('version', flat=True))
+    if not versions:
+        return "1.0.1"
+    latest = versions[0]
+    for v in versions[1:]:
+        if compare_versions(v, latest) > 0:
+            latest = v
+    parts = [p for p in str(latest).strip().split('.') if p.isdigit()]
+    if len(parts) >= 3:
+        parts[-1] = str(int(parts[-1]) + 1)
+        return '.'.join(parts)
+    return "1.0.2"
+
+
 class AppService:
     """لایه سرویس مدیریت اپلیکیشن‌های فلاتر"""
 
     @staticmethod
     def list_apps_summary() -> List[Dict[str, Any]]:
-        """دریافت لیست اپلیکیشن‌ها بدون کوئری N+1 همراه با وضعیت کانال‌های Stable و Beta"""
+        """دریافت لیست اپلیکیشن‌ها بدون کوئری N+1 همراه با وضعیت پچ و کافه‌بازار"""
         apps = (
             App.objects.all()
             .annotate(
                 total_patches_count=Count('patches', distinct=True),
-                total_releases_count=Count('releases', distinct=True),
+                total_store_releases_count=Count('base_releases', distinct=True),
             )
             .prefetch_related(
                 Prefetch(
@@ -54,14 +72,14 @@ class AppService:
                     to_attr='prefetched_beta_patches',
                 ),
                 Prefetch(
-                    'releases',
-                    queryset=Release.objects.filter(status='active', channel='stable').order_by('-version_code', '-id'),
-                    to_attr='prefetched_stable_releases',
+                    'base_releases',
+                    queryset=BaseRelease.objects.filter(is_active=True, channel='stable').order_by('-build_number', '-id'),
+                    to_attr='prefetched_stable_stores',
                 ),
                 Prefetch(
-                    'releases',
-                    queryset=Release.objects.filter(status='active', channel='beta').order_by('-version_code', '-id'),
-                    to_attr='prefetched_beta_releases',
+                    'base_releases',
+                    queryset=BaseRelease.objects.filter(is_active=True, channel='beta').order_by('-build_number', '-id'),
+                    to_attr='prefetched_beta_stores',
                 ),
             )
             .order_by('id')
@@ -70,8 +88,8 @@ class AppService:
         for a in apps:
             stable_p = a.prefetched_stable_patches[0] if a.prefetched_stable_patches else None
             beta_p = a.prefetched_beta_patches[0] if a.prefetched_beta_patches else None
-            stable_r = a.prefetched_stable_releases[0] if a.prefetched_stable_releases else None
-            beta_r = a.prefetched_beta_releases[0] if a.prefetched_beta_releases else None
+            stable_s = a.prefetched_stable_stores[0] if a.prefetched_stable_stores else None
+            beta_s = a.prefetched_beta_stores[0] if a.prefetched_beta_stores else None
             result.append({
                 "id": a.id,
                 "app_id": a.app_id,
@@ -81,18 +99,18 @@ class AppService:
                 "description": a.description,
                 "is_active": a.is_active,
                 "total_patches": a.total_patches_count,
-                "total_releases": a.total_releases_count,
+                "total_store_releases": a.total_store_releases_count,
                 "icon_url": a.icon_url,
                 "active_version": stable_p.version if stable_p else None,
                 "active_is_force": stable_p.is_force if stable_p else False,
                 "active_beta_version": beta_p.version if beta_p else None,
                 "active_beta_is_force": beta_p.is_force if beta_p else False,
-                "active_release_version": stable_r.version_name if stable_r else None,
-                "active_release_code": stable_r.version_code if stable_r else None,
-                "active_release_is_force": stable_r.is_force if stable_r else False,
-                "active_beta_release_version": beta_r.version_name if beta_r else None,
-                "active_beta_release_code": beta_r.version_code if beta_r else None,
-                "active_beta_release_is_force": beta_r.is_force if beta_r else False,
+                "active_store_version": stable_s.version_string if stable_s else None,
+                "active_store_build": stable_s.build_number if stable_s else None,
+                "active_store_mandatory": stable_s.is_mandatory if stable_s else False,
+                "active_beta_store_version": beta_s.version_string if beta_s else None,
+                "active_beta_store_build": beta_s.build_number if beta_s else None,
+                "active_beta_store_mandatory": beta_s.is_mandatory if beta_s else False,
                 "created_at": a.created_at.strftime("%Y-%m-%d %H:%M:%S") if a.created_at else "",
             })
         return result
@@ -117,13 +135,32 @@ class AppService:
         active_stable_patch = current_app.active_stable_patch if current_app else None
         active_beta_patch = current_app.active_beta_patch if current_app else None
         recent_patches = current_app.patches.all().order_by('-id')[:5] if current_app else []
-        active_stable_release = current_app.active_stable_release if current_app else None
-        active_beta_release = current_app.active_beta_release if current_app else None
-        recent_releases = current_app.releases.all().order_by('-version_code', '-id')[:5] if current_app else []
+        active_stable_store = (
+            BaseRelease.objects.filter(app=current_app, is_active=True, channel='stable')
+            .order_by('-build_number', '-id')
+            .first()
+            if current_app else None
+        )
+        active_beta_store = (
+            BaseRelease.objects.filter(app=current_app, is_active=True, channel='beta')
+            .order_by('-build_number', '-id')
+            .first()
+            if current_app else None
+        )
         telemetry_summary = (
             PatchService.get_telemetry_summary(current_app.app_id)
             if current_app
-            else {"total_reports": 0, "success_count": 0, "failure_count": 0, "rollback_count": 0, "recent_reports": []}
+            else {
+                "total_reports": 0,
+                "success_count": 0,
+                "failure_count": 0,
+                "rollback_count": 0,
+                "success_rate": 0,
+                "avg_duration_ms": None,
+                "unique_devices": 0,
+                "by_version": [],
+                "recent_reports": [],
+            }
         )
 
         return {
@@ -132,12 +169,11 @@ class AppService:
             'active_stable_patch': active_stable_patch,
             'active_beta_patch': active_beta_patch,
             'recent_patches': recent_patches,
-            'active_release': active_stable_release,
-            'active_stable_release': active_stable_release,
-            'active_beta_release': active_beta_release,
-            'recent_releases': recent_releases,
+            'active_stable_store': active_stable_store,
+            'active_beta_store': active_beta_store,
             'apps_list': apps_list,
             'telemetry_summary': telemetry_summary,
+            'suggested_next_version': suggest_next_patch_version(current_app),
         }
 
     @staticmethod
@@ -336,32 +372,26 @@ class PatchService:
             except (ValueError, TypeError):
                 pass
 
-        # اولویت ۱: استعلام آپدیت نیتیو (فایل نصبی کامل APK)
-        active_release = (
-            app.releases.filter(status='active', channel__in=allowed_channels)
-            .order_by('-version_code', 'channel', '-id')
+        # اولویت ۱: هدایت به استور کافه‌بازار در صورت قدیمی بودن بیلد پایه (حذف دانلود مستقیم APK)
+        latest_base = (
+            BaseRelease.objects.filter(app=app, is_active=True, channel__in=allowed_channels)
+            .order_by('-build_number', 'channel', '-id')
             .first()
         )
-        if active_release and client_vc is not None and client_vc < active_release.version_code:
-            apk_url = f"{url_scheme}://{server_host}/releases/{app.app_id}/{active_release.version_code}/{active_release.filename}"
+        if latest_base and client_vc is not None and client_vc < latest_base.build_number:
+            default_msg = f"نسخه جدید قرآن ({latest_base.version_string}) در کافه‌بازار منتشر شده است. لطفاً برنامه را به‌روزرسانی کنید."
             return {
                 "has_update": True,
-                "update_type": "native",
-                "channel": active_release.channel,
-                "app_id": app.app_id,
-                "version": active_release.version_name,
-                "version_name": active_release.version_name,
-                "version_code": active_release.version_code,
-                "target_version_code": active_release.version_code,
-                "download_url": apk_url,
-                "apk_url": apk_url,
-                "is_force": active_release.is_force,
-                "size_bytes": active_release.size_bytes,
-                "formatted_size": active_release.formatted_size,
-                "md5": active_release.md5,
-                "sha256": active_release.sha256,
-                "release_notes": active_release.release_notes,
-                "created_at": active_release.created_at.strftime("%Y-%m-%d %H:%M:%S") if active_release.created_at else ""
+                "status": "STORE_UPDATE_REQUIRED",
+                "update_type": "store",
+                "channel": latest_base.channel,
+                "store": {
+                    "latest_version": latest_base.version_string,
+                    "store_url": latest_base.store_url,
+                    "web_url": latest_base.store_web_url,
+                    "is_mandatory": bool(latest_base.is_mandatory),
+                    "message": (latest_base.release_notes or "").strip() or default_msg,
+                },
             }
 
         # اولویت ۲: استعلام پچ دارت (OTA Hot Update)
@@ -540,29 +570,132 @@ class PatchService:
         return patch
 
     @staticmethod
-    def rollback_to_patch(app_id: str, patch_id: int, channel: Optional[str] = None) -> bool:
-        """رول‌بک اختصاصی و امن به یک نسخه مشخص یا بازگشت اضطراری به نسخه خام استور"""
+    def rollback_to_patch(app_id: str, patch_id: int, channel: Optional[str] = None) -> Dict[str, Any]:
+        """رول‌بک اختصاصی و امن به یک نسخه مشخص یا بازگشت به نسخه خام استور"""
         app = App.objects.filter(app_id=app_id).first()
         if not app:
             raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
 
-        # اگر patch_id برابر 0 باشد، پچ‌های فعال (در کانال مشخص یا همه کانال‌ها) را آرشیو می‌کند (بازگشت به نسخه استور)
+        # اگر patch_id برابر 0 باشد، پچ‌های فعال (در کانال مشخص یا همه کانال‌ها) را آرشیو می‌کند
         if patch_id == 0:
+            ch_clean = str(channel or '').strip().lower()
             with transaction.atomic():
                 qs = Patch.objects.filter(app=app, status='active')
-                if channel and str(channel).strip().lower() in ('stable', 'beta'):
-                    qs = qs.filter(channel=str(channel).strip().lower())
+                if ch_clean in ('stable', 'beta'):
+                    qs = qs.filter(channel=ch_clean)
+                archived_versions = list(qs.values_list('version', flat=True))
                 qs.update(status='archived')
-            logger.info(f"Reverted app '{app_id}' (channel={channel or 'all'}) to native store version.")
-            return True
+            logger.info(f"Reverted app '{app_id}' (channel={channel or 'all'}) from {archived_versions}.")
+            if ch_clean == 'beta':
+                has_stable_fallback = Patch.objects.filter(app=app, channel='stable', status='active').exists()
+                msg = (
+                    "پچ‌های فعال Beta لغو شدند؛ تسترها با کانال Stable همگام می‌شوند."
+                    if has_stable_fallback
+                    else "پچ‌های فعال Beta لغو شدند؛ تسترها به نسخه خام استور برمی‌گردند."
+                )
+            else:
+                msg = "پچ‌های فعال آرشیو شدند؛ کلاینت‌ها به نسخه خام استور بازگردانده می‌شوند."
+            return {"ok": True, "mode": "store_rollback", "archived_versions": archived_versions, "message": msg}
 
         patch = Patch.objects.filter(id=patch_id, app=app).first()
         if not patch:
             raise ValueError(f"پچ شماره #{patch_id} برای اپلیکیشن '{app_id}' یافت نشد.")
 
-        patch.activate_and_rollback()
-        logger.info(f"Safely rolled back app '{app_id}' to patch #{patch_id} (v{patch.version}, {patch.channel}).")
-        return True
+        with transaction.atomic():
+            patch.activate_and_rollback()
+        logger.info(f"Safely rolled back/activated app '{app_id}' to patch #{patch_id} (v{patch.version}, {patch.channel}).")
+        return {
+            "ok": True,
+            "mode": "patch_rollback",
+            "patch_id": patch.id,
+            "version": patch.version,
+            "channel": patch.channel,
+            "message": f"پچ v{patch.version} در کانال {patch.channel} فعال شد.",
+        }
+
+    @staticmethod
+    def rollback_to_previous_patch(
+        app_id: str,
+        channel: str = "stable",
+        target_version_code: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """بازگشت یک مرحله به عقب (فعال‌سازی جدیدترین پچ آرشیوشده قبلی همین کانال و بیلد)"""
+        app = App.objects.filter(app_id=app_id).first()
+        if not app:
+            raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
+
+        effective_channel = normalize_channel(channel, strict=True)
+        active_qs = Patch.objects.filter(app=app, channel=effective_channel, status='active')
+        if target_version_code:
+            active_qs = active_qs.filter(
+                Q(base_release__build_number=target_version_code) | Q(target_version_code=target_version_code)
+            )
+        active_patch = active_qs.order_by('-id').first()
+        if not active_patch:
+            raise ValueError(f"هیچ پچ فعالی در کانال {effective_channel} برای رول‌بک یافت نشد.")
+
+        prev_qs = Patch.objects.filter(app=app, channel=effective_channel, status='archived').exclude(id=active_patch.id)
+        effective_vc = target_version_code or (
+            active_patch.base_release.build_number if active_patch.base_release else active_patch.target_version_code
+        )
+        if active_patch.base_release:
+            prev_qs = prev_qs.filter(
+                Q(base_release=active_patch.base_release)
+                | Q(base_release__isnull=True, target_version_code=effective_vc)
+            )
+        elif effective_vc:
+            prev_qs = prev_qs.filter(target_version_code=effective_vc)
+
+        previous_patch = prev_qs.order_by('-id').first()
+        if not previous_patch:
+            raise ValueError(
+                f"نسخه آرشیو قبلی قابل بازگشت برای بیلد {effective_vc} در کانال {effective_channel} وجود ندارد؛ می‌توانید از «بازگشت به نسخه خام استور» استفاده کنید."
+            )
+
+        from_ver = active_patch.version
+        with transaction.atomic():
+            previous_patch.activate_and_rollback()
+
+        logger.info(
+            f"Quick rollback app '{app_id}' ({effective_channel}): v{from_ver} -> v{previous_patch.version}"
+        )
+        return {
+            "ok": True,
+            "rolled_back_from": from_ver,
+            "patch_id": previous_patch.id,
+            "version": previous_patch.version,
+            "channel": effective_channel,
+            "message": f"کانال {effective_channel} از v{from_ver} به پچ قبلی v{previous_patch.version} بازگردانده شد.",
+        }
+
+    @staticmethod
+    def update_patch_notes(patch_id: int, release_notes: str) -> Patch:
+        """ویرایش یادداشت تغییرات یک پچ"""
+        patch = Patch.objects.filter(id=patch_id).first()
+        if not patch:
+            raise ValueError(f"پچ شماره #{patch_id} یافت نشد.")
+        clean_notes = (release_notes or "").strip()
+        patch.release_notes = clean_notes
+        patch.change_log = clean_notes
+        patch.save(update_fields=['release_notes', 'change_log', 'updated_at'])
+        return patch
+
+    @staticmethod
+    def set_patch_status(patch_id: int, status: str) -> Patch:
+        """تغییر وضعیت پچ (active / archived / disabled)"""
+        patch = Patch.objects.filter(id=patch_id).first()
+        if not patch:
+            raise ValueError(f"پچ شماره #{patch_id} یافت نشد.")
+        clean_status = (status or '').strip().lower()
+        if clean_status not in ('active', 'archived', 'disabled'):
+            raise ValueError("وضعیت نامعتبر است. مقادیر مجاز: active, archived, disabled")
+        if clean_status == 'active':
+            with transaction.atomic():
+                patch.activate_and_rollback()
+        else:
+            patch.status = clean_status
+            patch.save(update_fields=['status', 'updated_at'])
+        return patch
 
     @staticmethod
     def toggle_force_policy(patch_id: int) -> bool:
@@ -640,70 +773,33 @@ class PatchService:
         if not base_rel and build_num is not None:
             base_rel = BaseRelease.objects.filter(app=app, build_number=build_num).first() if app else BaseRelease.objects.filter(build_number=build_num).first()
 
-        # ۲. اولویت اول: بررسی وجود نسخه نصبی نیتیو جدیدتر (Direct APK یا Store Update) بر اساس کانال کلاینت
+        # ۲. اولویت اول: بررسی وجود نسخه جدیدتر در کافه‌بازار (Store Update — بدون دانلود مستقیم APK)
         if app:
-            active_release = (
-                app.releases.filter(status='active', channel__in=allowed_channels)
-                .order_by('-version_code', 'channel', '-id')
-                .first()
-            )
             latest_base = (
                 BaseRelease.objects.filter(app=app, is_active=True, channel__in=allowed_channels)
                 .order_by('-build_number', 'channel', '-id')
                 .first()
             )
         else:
-            active_release = (
-                Release.objects.filter(status='active', channel__in=allowed_channels)
-                .order_by('-version_code', 'channel', '-id')
-                .first()
-            )
             latest_base = (
                 BaseRelease.objects.filter(is_active=True, channel__in=allowed_channels)
                 .order_by('-build_number', 'channel', '-id')
                 .first()
             )
 
-        target_build = None
-        if active_release:
-            target_build = active_release.version_code
-        elif latest_base:
-            target_build = latest_base.build_number
-
-        if build_num is not None and target_build is not None and build_num < target_build:
-            logger.info(f"[OTA/v1] Client on older build ({build_num} < {target_build}, channel={effective_channel}). Triggering native update.")
-            if active_release and active_release.file:
-                apk_url = f"{url_scheme}://{server_host}/releases/{app.app_id if app else 'app'}/{active_release.version_code}/{active_release.filename}"
-                return {
-                    "status": "PATCH_AVAILABLE",
-                    "update_type": "native",
-                    "channel": active_release.channel,
-                    "has_update": True,
-                    "patch": {
-                        "version": active_release.version_name,
-                        "download_url": apk_url,
-                        "target_version_code": active_release.version_code,
-                        "is_mandatory": active_release.is_force,
-                        "is_force": active_release.is_force,
-                        "size_bytes": active_release.size_bytes,
-                        "md5": active_release.md5,
-                        "change_log": active_release.release_notes or f"نسخه جدید {active_release.version_name}",
-                        "release_notes": active_release.release_notes or f"نسخه جدید {active_release.version_name}",
-                        "update_type": "native",
-                        "channel": active_release.channel,
-                    }
+        if build_num is not None and latest_base is not None and build_num < latest_base.build_number:
+            logger.info(f"[OTA/v1] Client on older build ({build_num} < {latest_base.build_number}, channel={effective_channel}). Triggering Cafe Bazaar store update.")
+            default_msg = f"نسخه جدید قرآن ({latest_base.version_string}) در کافه‌بازار منتشر شده است. لطفاً برنامه را به‌روزرسانی کنید."
+            return {
+                "status": "STORE_UPDATE_REQUIRED",
+                "store": {
+                    "latest_version": latest_base.version_string,
+                    "store_url": latest_base.store_url,
+                    "web_url": latest_base.store_web_url,
+                    "is_mandatory": bool(latest_base.is_mandatory),
+                    "message": (latest_base.release_notes or "").strip() or default_msg,
                 }
-            elif latest_base:
-                return {
-                    "status": "STORE_UPDATE_REQUIRED",
-                    "store": {
-                        "latest_version": latest_base.version_string,
-                        "store_url": latest_base.store_url,
-                        "web_url": latest_base.store_web_url,
-                        "is_mandatory": True,
-                        "message": f"نسخه جدید قرآن ({latest_base.version_string}) در کافه‌بازار منتشر شده است. لطفاً برنامه را به‌روزرسانی کنید."
-                    }
-                }
+            }
 
         # ۳. اولویت دوم: بررسی پچ سازگار با این Base Release و کانال کلاینت
         query = Q(status='active', channel__in=allowed_channels)
@@ -957,15 +1053,64 @@ class PatchService:
         )
 
     @staticmethod
-    def get_telemetry_summary(app_id: str, limit: int = 15) -> Dict[str, Any]:
-        """گزارش تجمیعی تله‌متری و رویدادهای اخیر یک اپلیکیشن"""
-        qs = TelemetryReport.objects.filter(app_id=app_id)
-        agg = qs.aggregate(
+    def get_telemetry_summary(
+        app_id: str,
+        limit: int = 30,
+        patch_version: Optional[str] = None,
+        event: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """گزارش تجمیعی تله‌متری، نرخ موفقیت و فیلتر رویدادهای یک اپلیکیشن"""
+        base_qs = TelemetryReport.objects.filter(app_id=app_id)
+        agg = base_qs.aggregate(
             total_reports=Count('id'),
             success_count=Count('id', filter=Q(event='SUCCESS')),
             failure_count=Count('id', filter=Q(event__icontains='FAIL') | Q(event__icontains='ERROR')),
             rollback_count=Count('id', filter=Q(event='ROLLBACK_TRIGGERED')),
+            avg_duration_ms=Avg('duration_ms', filter=Q(event='SUCCESS', duration_ms__isnull=False)),
+            unique_devices=Count('device_id', distinct=True, filter=~Q(device_id='')),
         )
+        total_cnt = agg["total_reports"] or 0
+        success_cnt = agg["success_count"] or 0
+        failure_cnt = agg["failure_count"] or 0
+        rollback_cnt = agg["rollback_count"] or 0
+        success_rate = round((success_cnt / total_cnt) * 100, 1) if total_cnt > 0 else 0.0
+        avg_dur = round(agg["avg_duration_ms"]) if agg["avg_duration_ms"] is not None else None
+
+        by_version_rows = (
+            base_qs.values('patch_version')
+            .annotate(
+                total=Count('id'),
+                success=Count('id', filter=Q(event='SUCCESS')),
+                failed=Count('id', filter=Q(event__icontains='FAIL') | Q(event__icontains='ERROR')),
+                rollback=Count('id', filter=Q(event='ROLLBACK_TRIGGERED')),
+                avg_ms=Avg('duration_ms', filter=Q(event='SUCCESS', duration_ms__isnull=False)),
+            )
+            .order_by('-total')[:12]
+        )
+        by_version = []
+        for row in by_version_rows:
+            t = row['total'] or 0
+            s = row['success'] or 0
+            by_version.append({
+                "patch_version": row['patch_version'] or '-',
+                "total": t,
+                "success": s,
+                "failed": row['failed'] or 0,
+                "rollback": row['rollback'] or 0,
+                "success_rate": round((s / t) * 100, 1) if t > 0 else 0.0,
+                "avg_duration_ms": round(row['avg_ms']) if row['avg_ms'] is not None else None,
+            })
+
+        filtered_qs = base_qs
+        if patch_version and str(patch_version).strip() and str(patch_version).strip() != 'all':
+            filtered_qs = filtered_qs.filter(patch_version=str(patch_version).strip())
+        if event and str(event).strip() and str(event).strip() != 'all':
+            evt_clean = str(event).strip().upper()
+            if evt_clean == 'FAILED':
+                filtered_qs = filtered_qs.filter(Q(event__icontains='FAIL') | Q(event__icontains='ERROR'))
+            else:
+                filtered_qs = filtered_qs.filter(event=evt_clean)
+
         recent = [
             {
                 "id": r.id,
@@ -975,13 +1120,17 @@ class PatchService:
                 "device_id": r.device_id,
                 "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             }
-            for r in qs.order_by('-created_at')[:limit]
+            for r in filtered_qs.order_by('-created_at')[:max(1, min(limit, 100))]
         ]
         return {
-            "total_reports": agg["total_reports"] or 0,
-            "success_count": agg["success_count"] or 0,
-            "failure_count": agg["failure_count"] or 0,
-            "rollback_count": agg["rollback_count"] or 0,
+            "total_reports": total_cnt,
+            "success_count": success_cnt,
+            "failure_count": failure_cnt,
+            "rollback_count": rollback_cnt,
+            "success_rate": success_rate,
+            "avg_duration_ms": avg_dur,
+            "unique_devices": agg["unique_devices"] or 0,
+            "by_version": by_version,
             "recent_reports": recent,
         }
 
@@ -1046,6 +1195,160 @@ class SystemService:
             "total_patches": Patch.objects.count(),
             "total_releases": Release.objects.count()
         }
+
+
+class StoreReleaseService:
+    """مدیریت نسخه‌های استور / کافه‌بازار (BaseRelease) بدون فایل APK"""
+
+    @staticmethod
+    def _serialize(br: BaseRelease, patches_count: int = 0) -> Dict[str, Any]:
+        return {
+            "id": br.id,
+            "app_id": br.app.app_id if br.app else "",
+            "release_name": br.release_name,
+            "version_string": br.version_string,
+            "build_number": br.build_number,
+            "channel": br.channel,
+            "is_active": 1 if br.is_active else 0,
+            "is_mandatory": 1 if br.is_mandatory else 0,
+            "release_notes": br.release_notes or "",
+            "store_url": br.store_url,
+            "store_web_url": br.store_web_url,
+            "patches_count": patches_count,
+            "created_at": br.created_at.strftime("%Y-%m-%d %H:%M:%S") if br.created_at else "",
+        }
+
+    @staticmethod
+    def list_store_releases(app_id: str) -> List[Dict[str, Any]]:
+        qs = (
+            BaseRelease.objects.filter(app__app_id=app_id)
+            .select_related('app')
+            .annotate(patches_count=Count('patches', distinct=True))
+            .order_by('-build_number', '-id')
+        )
+        return [StoreReleaseService._serialize(br, br.patches_count) for br in qs]
+
+    @staticmethod
+    def save_store_release(
+        app_id: str,
+        version_string: str,
+        build_number: int,
+        channel: str = "beta",
+        is_mandatory: bool = False,
+        is_active: bool = True,
+        release_notes: str = "",
+        store_url: str = "",
+        store_web_url: str = "",
+        store_id: Optional[int] = None,
+    ) -> BaseRelease:
+        app = App.objects.filter(app_id=app_id).first()
+        if not app:
+            raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
+
+        effective_channel = normalize_channel(channel, strict=True)
+        ver_str = (version_string or "").strip()
+        if not ver_str:
+            raise ValueError("نام نسخه نمایشی (مثلاً 1.0.2) الزامی است.")
+        try:
+            bn = int(build_number)
+            if bn <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("شماره بیلد پایه باید یک عدد صحیح مثبت باشد.")
+
+        default_bazaar = f"bazaar://details?id={app.package_name}"
+        default_web = f"https://cafebazaar.ir/app/{app.package_name}"
+        eff_store_url = (store_url or "").strip() or default_bazaar
+        eff_web_url = (store_web_url or "").strip() or default_web
+        eff_notes = (release_notes or "").strip()
+        release_name = f"{ver_str}+{bn}"
+
+        with transaction.atomic():
+            if store_id:
+                br = BaseRelease.objects.filter(id=store_id, app=app).first()
+                if not br:
+                    raise ValueError(f"نسخه استور #{store_id} یافت نشد.")
+                conflict = BaseRelease.objects.filter(release_name=release_name).exclude(id=br.id).first()
+                if conflict:
+                    raise ValueError(f"نسخه با شناسه '{release_name}' قبلاً ثبت شده است.")
+                br.release_name = release_name
+                br.version_string = ver_str
+                br.build_number = bn
+                br.channel = effective_channel
+                br.is_mandatory = bool(is_mandatory)
+                br.is_active = bool(is_active)
+                br.release_notes = eff_notes
+                br.store_url = eff_store_url
+                br.store_web_url = eff_web_url
+                br.save()
+            else:
+                br, _ = BaseRelease.objects.update_or_create(
+                    release_name=release_name,
+                    defaults={
+                        "app": app,
+                        "version_string": ver_str,
+                        "build_number": bn,
+                        "channel": effective_channel,
+                        "is_mandatory": bool(is_mandatory),
+                        "is_active": bool(is_active),
+                        "release_notes": eff_notes,
+                        "store_url": eff_store_url,
+                        "store_web_url": eff_web_url,
+                    },
+                )
+
+            if br.is_active:
+                BaseRelease.objects.filter(app=app, channel=effective_channel).exclude(id=br.id).update(is_active=False)
+
+        logger.info(f"Saved Store BaseRelease #{br.id} ({br.release_name}, {br.channel}, mandatory={br.is_mandatory}).")
+        return br
+
+    @staticmethod
+    def promote_to_stable(app_id: str, store_id: int) -> BaseRelease:
+        app = App.objects.filter(app_id=app_id).first()
+        if not app:
+            raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
+        br = BaseRelease.objects.filter(id=store_id, app=app).first()
+        if not br:
+            raise ValueError(f"نسخه استور #{store_id} یافت نشد.")
+        with transaction.atomic():
+            br.channel = 'stable'
+            br.is_active = True
+            br.save(update_fields=['channel', 'is_active'])
+            BaseRelease.objects.filter(app=app, channel='stable').exclude(id=br.id).update(is_active=False)
+        logger.info(f"Promoted Store BaseRelease #{br.id} ({br.release_name}) to stable.")
+        return br
+
+    @staticmethod
+    def toggle_active(store_id: int) -> bool:
+        br = BaseRelease.objects.filter(id=store_id).select_related('app').first()
+        if not br:
+            raise ValueError(f"نسخه استور #{store_id} یافت نشد.")
+        with transaction.atomic():
+            br.is_active = not br.is_active
+            br.save(update_fields=['is_active'])
+            if br.is_active and br.app:
+                BaseRelease.objects.filter(app=br.app, channel=br.channel).exclude(id=br.id).update(is_active=False)
+        return br.is_active
+
+    @staticmethod
+    def toggle_mandatory(store_id: int) -> bool:
+        br = BaseRelease.objects.filter(id=store_id).first()
+        if not br:
+            raise ValueError(f"نسخه استور #{store_id} یافت نشد.")
+        br.is_mandatory = not br.is_mandatory
+        br.save(update_fields=['is_mandatory'])
+        return br.is_mandatory
+
+    @staticmethod
+    def delete_store_release(store_id: int) -> bool:
+        br = BaseRelease.objects.filter(id=store_id).first()
+        if not br:
+            raise ValueError(f"نسخه استور #{store_id} یافت نشد.")
+        if br.patches.exists():
+            raise ValueError("این نسخه پایه دارای پچ‌های متصل است؛ برای عدم هدایت کاربران، کافی است وضعیت آن را غیرفعال کنید.")
+        br.delete()
+        return True
 
 
 class ReleaseService:
