@@ -56,10 +56,43 @@
     </div>
   </div>
 
-  <!-- Beta Tester APK Build Command -->
+  <!-- 2. Beta-Only APK Upload Command (for Stakeholder) -->
+  <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs space-y-4">
+    <div class="flex items-center justify-between border-b border-slate-100 pb-3 flex-wrap gap-2">
+      <h2 class="text-sm font-extrabold text-slate-900">۲. آپلود APK مستقیم مخصوص کارفرما (فقط Beta — tool/upload_apk_release.py)</h2>
+      <span class="text-[11px] font-mono text-slate-500" dir="ltr">POST /api/releases/upload</span>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+      <div class="flex flex-col gap-1">
+        <label class="text-slate-700 font-bold">نسخه نمایشی APK</label>
+        <input id="cli-apk-version" type="text" value="1.0.2" oninput="updateCliCommands()" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-mono" dir="ltr">
+      </div>
+      <div class="flex flex-col gap-1">
+        <label class="text-slate-700 font-bold">شماره بیلد پایه (--code)</label>
+        <input id="cli-apk-code" type="number" value="8" min="1" oninput="updateCliCommands()" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200 font-mono" dir="ltr">
+      </div>
+      <div class="flex flex-col gap-1">
+        <label class="text-slate-700 font-bold">توضیحات نسخه</label>
+        <input id="cli-apk-notes" type="text" value="نسخه آزمایشی کارفرما" oninput="updateCliCommands()" class="h-9 px-3 bg-slate-50 text-slate-900 rounded-lg border border-slate-200">
+      </div>
+    </div>
+
+    <div>
+      <div class="flex items-center justify-between mb-1.5">
+        <span class="text-xs font-bold text-amber-800">فقط برای کانال Beta منتشر می‌شود (بدون اثر روی کاربران عادی):</span>
+        <button onclick="copyCliText('cli-apk-beta-generated', this)"
+          class="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200">کپی</button>
+      </div>
+      <pre id="cli-apk-beta-generated" dir="ltr"
+        class="bg-slate-950 text-slate-200 rounded-xl p-3.5 font-mono text-xs overflow-x-auto select-all">python tool/upload_apk_release.py --version 1.0.2 --code 8 --channel beta --notes "نسخه آزمایشی کارفرما" --server {{ public_base_url }} --api-key &lt;OTA_API_KEY&gt;</pre>
+    </div>
+  </div>
+
+  <!-- 3. Beta Tester APK Build Command -->
   <div class="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs space-y-3">
     <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-      <h2 class="text-sm font-extrabold text-slate-900">۲. بیلد APK مخصوص گوشی تسترهای کانال Beta</h2>
+      <h2 class="text-sm font-extrabold text-slate-900">۳. بیلد APK مخصوص گوشی تستر و کارفرما (کانال Beta)</h2>
       <button onclick="copyCliText('cli-build-beta', this)"
         class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200">کپی</button>
     </div>

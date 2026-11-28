@@ -81,6 +81,11 @@ class AppService:
                     queryset=BaseRelease.objects.filter(is_active=True, channel='beta').order_by('-build_number', '-id'),
                     to_attr='prefetched_beta_stores',
                 ),
+                Prefetch(
+                    'releases',
+                    queryset=Release.objects.filter(status='active', channel='beta').order_by('-version_code', '-id'),
+                    to_attr='prefetched_beta_releases',
+                ),
             )
             .order_by('id')
         )
@@ -90,6 +95,7 @@ class AppService:
             beta_p = a.prefetched_beta_patches[0] if a.prefetched_beta_patches else None
             stable_s = a.prefetched_stable_stores[0] if a.prefetched_stable_stores else None
             beta_s = a.prefetched_beta_stores[0] if a.prefetched_beta_stores else None
+            beta_r = a.prefetched_beta_releases[0] if a.prefetched_beta_releases else None
             result.append({
                 "id": a.id,
                 "app_id": a.app_id,
@@ -111,6 +117,8 @@ class AppService:
                 "active_beta_store_version": beta_s.version_string if beta_s else None,
                 "active_beta_store_build": beta_s.build_number if beta_s else None,
                 "active_beta_store_mandatory": beta_s.is_mandatory if beta_s else False,
+                "active_beta_release_version": beta_r.version_name if beta_r else None,
+                "active_beta_release_code": beta_r.version_code if beta_r else None,
                 "created_at": a.created_at.strftime("%Y-%m-%d %H:%M:%S") if a.created_at else "",
             })
         return result
@@ -147,6 +155,7 @@ class AppService:
             .first()
             if current_app else None
         )
+        active_beta_release = current_app.active_beta_release if current_app else None
         telemetry_summary = (
             PatchService.get_telemetry_summary(current_app.app_id)
             if current_app
@@ -171,6 +180,7 @@ class AppService:
             'recent_patches': recent_patches,
             'active_stable_store': active_stable_store,
             'active_beta_store': active_beta_store,
+            'active_beta_release': active_beta_release,
             'apps_list': apps_list,
             'telemetry_summary': telemetry_summary,
             'suggested_next_version': suggest_next_patch_version(current_app),
@@ -372,7 +382,35 @@ class PatchService:
             except (ValueError, TypeError):
                 pass
 
-        # اولویت ۱: هدایت به استور کافه‌بازار در صورت قدیمی بودن بیلد پایه (حذف دانلود مستقیم APK)
+        # اولویت ۱: در کانال Beta فایل APK مستقیم کارفرما (در صورت ثبت و بالاتر بودن version_code)؛ در کانال Stable فقط هدایت به کافه‌بازار
+        if effective_channel == 'beta':
+            active_beta_release = (
+                app.releases.filter(status='active', channel='beta')
+                .order_by('-version_code', '-id')
+                .first()
+            )
+            if active_beta_release and active_beta_release.file and client_vc is not None and client_vc < active_beta_release.version_code:
+                apk_url = f"{url_scheme}://{server_host}/releases/{app.app_id}/{active_beta_release.version_code}/{active_beta_release.filename}"
+                return {
+                    "has_update": True,
+                    "update_type": "native",
+                    "channel": "beta",
+                    "app_id": app.app_id,
+                    "version": active_beta_release.version_name,
+                    "version_name": active_beta_release.version_name,
+                    "version_code": active_beta_release.version_code,
+                    "target_version_code": active_beta_release.version_code,
+                    "download_url": apk_url,
+                    "apk_url": apk_url,
+                    "is_force": active_beta_release.is_force,
+                    "size_bytes": active_beta_release.size_bytes,
+                    "formatted_size": active_beta_release.formatted_size,
+                    "md5": active_beta_release.md5,
+                    "sha256": active_beta_release.sha256,
+                    "release_notes": active_beta_release.release_notes,
+                    "created_at": active_beta_release.created_at.strftime("%Y-%m-%d %H:%M:%S") if active_beta_release.created_at else ""
+                }
+
         latest_base = (
             BaseRelease.objects.filter(app=app, is_active=True, channel__in=allowed_channels)
             .order_by('-build_number', 'channel', '-id')
@@ -773,7 +811,35 @@ class PatchService:
         if not base_rel and build_num is not None:
             base_rel = BaseRelease.objects.filter(app=app, build_number=build_num).first() if app else BaseRelease.objects.filter(build_number=build_num).first()
 
-        # ۲. اولویت اول: بررسی وجود نسخه جدیدتر در کافه‌بازار (Store Update — بدون دانلود مستقیم APK)
+        # ۲. اولویت اول:
+        #    - فقط برای کانال Beta (گوشی کارفرما / تسترها): دانلود مستقیم APK فعال Beta
+        #    - برای کانال Stable (کاربران عادی): هرگز APK مستقیم ارسال نمی‌شود؛ فقط دیالوگ کافه‌بازار
+        if effective_channel == 'beta':
+            beta_rel_qs = app.releases.filter(status='active', channel='beta') if app else Release.objects.filter(status='active', channel='beta')
+            active_beta_release = beta_rel_qs.order_by('-version_code', '-id').first()
+            if active_beta_release and active_beta_release.file and build_num is not None and build_num < active_beta_release.version_code:
+                logger.info(f"[OTA/v1] Beta client on older build ({build_num} < {active_beta_release.version_code}). Triggering direct Beta APK.")
+                apk_url = f"{url_scheme}://{server_host}/releases/{app.app_id if app else 'app'}/{active_beta_release.version_code}/{active_beta_release.filename}"
+                return {
+                    "status": "PATCH_AVAILABLE",
+                    "update_type": "native",
+                    "channel": "beta",
+                    "has_update": True,
+                    "patch": {
+                        "version": active_beta_release.version_name,
+                        "download_url": apk_url,
+                        "target_version_code": active_beta_release.version_code,
+                        "is_mandatory": active_beta_release.is_force,
+                        "is_force": active_beta_release.is_force,
+                        "size_bytes": active_beta_release.size_bytes,
+                        "md5": active_beta_release.md5,
+                        "change_log": active_beta_release.release_notes or f"نسخه آزمایشی {active_beta_release.version_name}",
+                        "release_notes": active_beta_release.release_notes or f"نسخه آزمایشی {active_beta_release.version_name}",
+                        "update_type": "native",
+                        "channel": "beta",
+                    }
+                }
+
         if app:
             latest_base = (
                 BaseRelease.objects.filter(app=app, is_active=True, channel__in=allowed_channels)
@@ -1352,11 +1418,15 @@ class StoreReleaseService:
 
 
 class ReleaseService:
-    """لایه سرویس مدیریت نسخه‌های نصبی نیتیو (فایل‌های کامل APK)"""
+    """مدیریت فایل‌های نصبی APK مستقیم مخصوص کارفرما و تسترها (فقط کانال Beta)"""
 
     @staticmethod
     def list_releases_for_app(app_id: str) -> List[Dict[str, Any]]:
-        releases = Release.objects.filter(app__app_id=app_id).select_related('app').order_by('-version_code', '-id')
+        releases = (
+            Release.objects.filter(app__app_id=app_id, channel='beta')
+            .select_related('app')
+            .order_by('-version_code', '-id')
+        )
         result = []
         for r in releases:
             download_url = f"/releases/{r.app.app_id}/{r.version_code}/{r.filename}" if r.filename else ""
@@ -1387,7 +1457,7 @@ class ReleaseService:
         file_obj: UploadedFile | Any,
         version_name: str,
         version_code: int,
-        channel: str = "stable",
+        channel: str = "beta",
         is_force: bool = False,
         activate: bool = True,
         release_notes: str = "",
@@ -1398,6 +1468,11 @@ class ReleaseService:
             raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
 
         effective_channel = normalize_channel(channel, strict=True)
+        if effective_channel != 'beta':
+            raise ValueError(
+                "انتشار مستقیم فایل APK فقط در کانال Beta (کارفرما / تسترها) مجاز است؛ برای کاربران عادی فقط از بخش انتشار کافه‌بازار استفاده کنید."
+            )
+
         version_name = version_name.strip()
         if not version_name:
             raise ValueError("نام نسخه (version_name) نمی‌تواند خالی باشد.")
@@ -1409,26 +1484,26 @@ class ReleaseService:
         except (TypeError, ValueError):
             raise ValueError("کد بیلد نیتیو (version_code) باید یک عدد معتبر باشد.")
 
-        # اعتبارسنجی بزرگ‌تر بودن version_code نسبت به نسخه‌های قبلی همین کانال
-        existing = Release.objects.filter(app=app, channel=effective_channel, version_code__gt=vc)
+        # اعتبارسنجی بزرگ‌تر بودن version_code نسبت به نسخه‌های قبلی کانال Beta
+        existing = Release.objects.filter(app=app, channel='beta', version_code__gt=vc)
         if existing.exists():
             max_vc = max(r.version_code for r in existing)
             raise ValueError(
-                f"کد بیلد نیتیو جدید ({vc}) نمی‌تواند کمتر از بالاترین نسخه ثبت‌شده در کانال {effective_channel} ({max_vc}) باشد."
+                f"کد بیلد نیتیو جدید ({vc}) نمی‌تواند کمتر از بالاترین نسخه ثبت‌شده در کانال Beta ({max_vc}) باشد."
             )
 
         with transaction.atomic():
             if activate:
-                Release.objects.filter(app=app, channel=effective_channel, status='active').update(status='archived')
+                Release.objects.filter(app=app, channel='beta', status='active').update(status='archived')
 
-            # در صورتی که نسخه‌ای با همین شماره بیلد و کانال قبلاً ثبت شده باشد آرشیو می‌شود
-            Release.objects.filter(app=app, channel=effective_channel, version_code=vc).update(status='archived')
+            # در صورتی که نسخه‌ای با همین شماره بیلد قبلاً ثبت شده باشد آرشیو می‌شود
+            Release.objects.filter(app=app, channel='beta', version_code=vc).update(status='archived')
 
             release = Release(
                 app=app,
                 version_name=version_name,
                 version_code=vc,
-                channel=effective_channel,
+                channel='beta',
                 status='active' if activate else 'archived',
                 is_force=is_force,
                 release_notes=release_notes.strip(),
@@ -1438,56 +1513,15 @@ class ReleaseService:
             release.filename = os.path.basename(file_obj.name) if hasattr(file_obj, 'name') else 'app-release.apk'
             release.save()
 
-            # همگام‌سازی با BaseRelease فقط در همان کانال
-            base_rel_name = f"{version_name}+{vc}"
-            base_rel, _ = BaseRelease.objects.update_or_create(
-                release_name=base_rel_name,
-                defaults={
-                    'app': app,
-                    'build_number': vc,
-                    'version_string': version_name,
-                    'channel': effective_channel,
-                    'is_active': activate
-                }
-            )
-            if activate:
-                BaseRelease.objects.filter(app=app, channel=effective_channel).exclude(id=base_rel.id).update(is_active=False)
-
-            logger.info(f"Published Native Release #{release.id} (v{version_name}, Build {vc}, {effective_channel}) for app {app.app_id}.")
+            logger.info(f"Published Beta APK Release #{release.id} (v{version_name}, Build {vc}) for app {app.app_id}.")
             return release
 
     @staticmethod
     def promote_release_to_stable(app_id: str, release_id: int) -> Release:
-        """ارتقای نسخه APK از کانال Beta به کانال Stable"""
-        app = App.objects.filter(app_id=app_id).first()
-        if not app:
-            raise ValueError(f"اپلیکیشن '{app_id}' یافت نشد.")
-
-        release = Release.objects.filter(id=release_id, app=app).first()
-        if not release:
-            raise ValueError(f"نسخه شماره #{release_id} یافت نشد.")
-
-        with transaction.atomic():
-            Release.objects.filter(app=app, channel='stable', status='active').exclude(id=release.id).update(status='archived')
-            release.channel = 'stable'
-            release.status = 'active'
-            release.save(update_fields=['channel', 'status', 'updated_at'])
-
-            base_rel_name = f"{release.version_name}+{release.version_code}"
-            base_rel, _ = BaseRelease.objects.update_or_create(
-                release_name=base_rel_name,
-                defaults={
-                    'app': app,
-                    'build_number': release.version_code,
-                    'version_string': release.version_name,
-                    'channel': 'stable',
-                    'is_active': True
-                }
-            )
-            BaseRelease.objects.filter(app=app, channel='stable').exclude(id=base_rel.id).update(is_active=False)
-
-        logger.info(f"Promoted Native Release #{release.id} (Build {release.version_code}) for app '{app_id}' to stable.")
-        return release
+        """انتشار فایل APK مستقیم در کانال Stable غیرمجاز است (کاربران عمومی فقط به کافه‌بازار هدایت می‌شوند)"""
+        raise ValueError(
+            "فایل‌های APK مستقیم قابل انتقال به کانال Stable نیستند؛ برای کاربران عمومی از بخش «انتشار کافه‌بازار» استفاده کنید."
+        )
 
     @staticmethod
     def rollback_to_release(app_id: str, release_id: int, channel: Optional[str] = None) -> bool:
@@ -1497,52 +1531,18 @@ class ReleaseService:
 
         if release_id == 0:
             with transaction.atomic():
-                qs = Release.objects.filter(app=app, status='active')
-                base_qs = BaseRelease.objects.filter(app=app)
-                ch = str(channel).strip().lower() if channel else ''
-                if ch in ('stable', 'beta'):
-                    qs = qs.filter(channel=ch)
-                    base_qs = base_qs.filter(channel=ch)
-                    release_vcs = list(Release.objects.filter(app=app, channel=ch).values_list('version_code', flat=True))
-                else:
-                    release_vcs = list(Release.objects.filter(app=app).values_list('version_code', flat=True))
-
-                qs.update(status='archived')
-                base_qs.update(is_active=False)
-
-                if ch != 'beta':
-                    store_base = (
-                        BaseRelease.objects.filter(app=app, channel='stable')
-                        .exclude(build_number__in=release_vcs)
-                        .order_by('-build_number', '-id')
-                        .first()
-                    )
-                    if store_base:
-                        store_base.is_active = True
-                        store_base.save(update_fields=['is_active'])
-            logger.info(f"Deactivated active native releases (channel={channel or 'all'}) for app '{app_id}'.")
+                Release.objects.filter(app=app, channel='beta', status='active').update(status='archived')
+            logger.info(f"Deactivated active Beta APK releases for app '{app_id}'.")
             return True
 
-        release = Release.objects.filter(id=release_id, app=app).first()
+        release = Release.objects.filter(id=release_id, app=app, channel='beta').first()
         if not release:
-            raise ValueError(f"نسخه شماره #{release_id} یافت نشد.")
+            raise ValueError(f"نسخه APK بتا شماره #{release_id} یافت نشد.")
 
         with transaction.atomic():
             release.activate_and_rollback()
-            base_rel_name = f"{release.version_name}+{release.version_code}"
-            base_rel, _ = BaseRelease.objects.update_or_create(
-                release_name=base_rel_name,
-                defaults={
-                    'app': app,
-                    'build_number': release.version_code,
-                    'version_string': release.version_name,
-                    'channel': release.channel,
-                    'is_active': True
-                }
-            )
-            BaseRelease.objects.filter(app=app, channel=release.channel).exclude(id=base_rel.id).update(is_active=False)
 
-        logger.info(f"Activated native release #{release_id} (Build {release.version_code}, {release.channel}) for app '{app_id}'.")
+        logger.info(f"Activated Beta APK release #{release_id} (Build {release.version_code}) for app '{app_id}'.")
         return True
 
     @staticmethod
@@ -1564,12 +1564,10 @@ class ReleaseService:
 
         app = release.app
         vc = release.version_code
-        rel_channel = release.channel
         rel_ver = f"{release.version_name} (Build {vc})"
         app_id = app.app_id
 
         with transaction.atomic():
-            # ۱. حذف فایل باینری از دیسک
             try:
                 if release.file and os.path.exists(release.file.path):
                     file_dir = os.path.dirname(release.file.path)
@@ -1579,34 +1577,9 @@ class ReleaseService:
             except Exception as e:
                 logger.warning(f"Could not remove release file from disk: {e}")
 
-            # ۲. حذف رکورد ریلیز از دیتابیس
             release.delete()
 
-            # ۳. همگام‌سازی و پاکسازی BaseRelease متناظر در همین کانال
-            base_rel = BaseRelease.objects.filter(app=app, build_number=vc).first()
-            if base_rel:
-                if not base_rel.patches.exists() and not Release.objects.filter(app=app, version_code=vc).exists():
-                    base_rel.delete()
-                else:
-                    base_rel.is_active = False
-                    base_rel.save(update_fields=['is_active'])
-
-            # ۴. در صورت وجود نسخه قبلی در همین کانال، بالاترین نسخه پیشین را فعال کن
-            prev_release = Release.objects.filter(app=app, channel=rel_channel).order_by('-version_code', '-id').first()
-            if prev_release:
-                prev_release.status = 'active'
-                prev_release.save(update_fields=['status', 'updated_at'])
-                BaseRelease.objects.filter(app=app, build_number=prev_release.version_code).update(is_active=True, channel=rel_channel)
-                BaseRelease.objects.filter(app=app, channel=rel_channel).exclude(build_number=prev_release.version_code).update(is_active=False)
-            else:
-                if rel_channel == 'stable':
-                    remaining_base = BaseRelease.objects.filter(app=app, channel='stable').order_by('-build_number').first()
-                    if remaining_base:
-                        remaining_base.is_active = True
-                        remaining_base.save(update_fields=['is_active'])
-                        BaseRelease.objects.filter(app=app, channel='stable').exclude(id=remaining_base.id).update(is_active=False)
-
-        logger.info(f"Deleted native release #{release_id} ({rel_ver}, {rel_channel}) for app {app_id} and synchronized BaseRelease.")
+        logger.info(f"Deleted Beta APK release #{release_id} ({rel_ver}) for app {app_id}.")
         return True
 
     @staticmethod

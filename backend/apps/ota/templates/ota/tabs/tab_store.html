@@ -41,4 +41,46 @@
             </table>
           </div>
         </div>
+
+        <!-- Beta-Only Direct APK Releases for Stakeholder / Testers -->
+        <div class="w-full bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs flex flex-col">
+          <div class="flex items-center justify-between pb-4 mb-4 border-b border-slate-100 flex-wrap gap-3">
+            <div class="flex items-center gap-3 flex-wrap">
+              <h2 class="text-base text-slate-900 font-extrabold">فایل‌های APK مستقیم مخصوص کارفرما (فقط کانال Beta)</h2>
+              <span class="text-xs bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-full font-bold" id="table-beta-apk-count">۰ نسخه</span>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <button class="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold" onclick="switchView('publisher')">
+                دستور CLI آپلود APK بتا
+              </button>
+              <button class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold border border-slate-200" onclick="loadBetaApkReleases(this)">
+                به‌روزرسانی
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-amber-50 border border-amber-200 rounded-xl p-3.5 mb-4 text-xs text-amber-800 leading-relaxed">
+            فایل‌های این بخش <strong>فقط برای گوشی‌های کانال Beta (کارفرما / تسترها)</strong> ارسال می‌شوند و کاربران عادی (<strong>Stable</strong>) هیچ‌وقت لینک دانلود مستقیم APK نمی‌گیرند (فقط به کافه‌بازار هدایت می‌شوند).
+          </div>
+
+          <div class="w-full overflow-x-auto">
+            <table class="w-full text-right border-collapse text-xs">
+              <thead>
+                <tr class="bg-slate-50 text-slate-600 border-b border-slate-100">
+                  <th class="py-2.5 px-3 font-bold">نسخه و بیلد</th>
+                  <th class="py-2.5 px-3 font-bold text-center">وضعیت</th>
+                  <th class="py-2.5 px-3 font-bold text-center">سیاست</th>
+                  <th class="py-2.5 px-3 font-bold text-center">حجم و دانلود</th>
+                  <th class="py-2.5 px-3 font-bold">تاریخ و توضیحات</th>
+                  <th class="py-2.5 px-3 font-bold text-left" dir="ltr">عملیات</th>
+                </tr>
+              </thead>
+              <tbody id="beta-apk-table-body" class="divide-y divide-slate-100">
+                <tr>
+                  <td colspan="6" class="text-center py-8 text-slate-400">در حال بارگذاری...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>

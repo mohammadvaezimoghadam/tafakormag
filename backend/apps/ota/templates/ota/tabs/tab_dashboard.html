@@ -88,6 +88,12 @@
                     {% if active_beta_store %}v{{ active_beta_store.version_string }} (Build {{ active_beta_store.build_number }}){% else %}-{% endif %}
                   </span>
                 </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-500">فایل APK کارفرما (فقط Beta):</span>
+                  <span class="font-mono font-bold text-blue-700" dir="ltr" id="beta-apk-version">
+                    {% if active_beta_release %}v{{ active_beta_release.version_name }} (Build {{ active_beta_release.version_code }}){% else %}-{% endif %}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -110,12 +116,15 @@
                   انتشار اعلان کافه‌بازار در Stable
                 </button>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
                 <button onclick="rollbackToPrevious('beta', this)" id="btn-rollback-beta-prev" class="h-8 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-bold transition-colors hidden">
                   رول‌بک قبلی
                 </button>
                 <button onclick="rollbackToStore('beta', this)" id="btn-rollback-beta-store" class="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold border border-slate-200 transition-colors {% if not active_beta_patch %}hidden{% endif %}">
                   لغو پچ Beta
+                </button>
+                <button onclick="deactivateBetaApk(this)" id="btn-deactivate-beta-apk" class="h-8 px-3 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg text-xs font-bold border border-red-200 transition-colors {% if not active_beta_release %}hidden{% endif %}">
+                  لغو APK کارفرما
                 </button>
               </div>
             </div>

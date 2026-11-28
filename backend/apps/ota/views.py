@@ -126,7 +126,7 @@ class DashboardView(AdminPageMixin, View):
         context.update({
             'public_base_url': f"{scheme}://{request.get_host()}",
             'csrf_token_value': get_csrf_token(request),
-            'asset_version': '20261127_3',
+            'asset_version': '20261128_1',
         })
         return render(request, "ota/dashboard.html", context)
 
@@ -313,7 +313,7 @@ class UploadPatchAPIView(CliOrAdminUploadMixin, View):
                 version=version,
                 target_version_code=int(_get_param(request, 'target_version_code', 1)),
                 target_abi=str(_get_param(request, 'target_abi', 'multi')).strip(),
-                channel=str(_get_param(request, 'channel', 'stable')).strip(),
+                channel=str(_get_param(request, 'channel', 'beta')).strip(),
                 is_force=_get_param(request, 'is_force', '0') in ['1', 'true', True],
                 activate=_get_param(request, 'activate', '1') in ['1', 'true', True],
                 release_notes=_get_param(request, 'notes', ''),
@@ -553,7 +553,7 @@ class UploadReleaseAPIView(CliOrAdminUploadMixin, View):
                 file_obj=file_obj,
                 version_name=version_name,
                 version_code=int(version_code),
-                channel=str(_get_param(request, 'channel', 'stable')).strip(),
+                channel=str(_get_param(request, 'channel', 'beta')).strip(),
                 is_force=_get_param(request, 'is_force', '0') in ['1', 'true', True],
                 activate=_get_param(request, 'activate', '1') in ['1', 'true', True],
                 release_notes=_get_param(request, 'notes', ''),

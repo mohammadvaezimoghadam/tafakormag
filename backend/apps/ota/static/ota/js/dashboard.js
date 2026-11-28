@@ -8,6 +8,7 @@ let currentAppId = (window.OTA_CONFIG && window.OTA_CONFIG.currentAppId)
 let appsList = [];
 let allPatchesData = [];
 let allStoreReleasesData = [];
+let allBetaReleasesData = [];
 let confirmResolver = null;
 let cliVersionTouched = false;
 
@@ -185,6 +186,7 @@ function switchView(viewName, updateHistory = true) {
     loadPatches();
   } else if (viewName === 'store') {
     loadStoreReleases();
+    loadBetaApkReleases();
   } else if (viewName === 'telemetry' || viewName === 'dashboard') {
     loadTelemetry();
   } else if (viewName === 'apps') {
@@ -213,8 +215,8 @@ function showToast(msg, type = 'info') {
   const bg = type === 'success'
     ? 'bg-slate-900 text-emerald-400 border-emerald-500/50'
     : type === 'error'
-    ? 'bg-red-700 text-white border-red-800'
-    : 'bg-slate-900 text-white border-slate-700';
+      ? 'bg-red-700 text-white border-red-800'
+      : 'bg-slate-900 text-white border-slate-700';
   t.className = `pointer-events-auto px-4 py-2.5 rounded-xl shadow-lg border text-xs flex items-center gap-2 transition-all duration-300 ${bg}`;
   t.textContent = msg;
   container.appendChild(t);
@@ -251,7 +253,7 @@ async function loadApps() {
     }
 
     renderCurrentAppHeader();
-    await Promise.all([loadPatches(), loadStoreReleases(), loadTelemetry()]);
+    await Promise.all([loadPatches(), loadStoreReleases(), loadBetaApkReleases(), loadTelemetry()]);
     renderAppsCards();
   } catch (e) {
     showToast('خطا در دریافت لیست برنامه‌ها: ' + e.message, 'error');
@@ -329,6 +331,14 @@ function updateCliCommands() {
 
   const outEl = document.getElementById('cli-patch-generated');
   if (outEl) outEl.textContent = cmd;
+
+  const apkVer = (document.getElementById('cli-apk-version')?.value || '').trim() || '1.0.2';
+  const apkCode = (document.getElementById('cli-apk-code')?.value || '').trim() || '8';
+  const apkNotes = ((document.getElementById('cli-apk-notes')?.value || '').trim() || 'نسخه آزمایشی کارفرما').replace(/"/g, '\\"');
+  const apkEl = document.getElementById('cli-apk-beta-generated');
+  if (apkEl) {
+    apkEl.textContent = `python tool/upload_apk_release.py --app-id ${appId} --version ${apkVer} --code ${apkCode} --channel beta --notes "${apkNotes}" --server ${serverUrl} --api-key <OTA_API_KEY>`;
+  }
 }
 
 function toggleSidebar() {
@@ -373,6 +383,7 @@ function updateDashboardChannelCards() {
 
   const stableStore = allStoreReleasesData.find(r => r.is_active === 1 && r.channel === 'stable');
   const betaStore = allStoreReleasesData.find(r => r.is_active === 1 && r.channel === 'beta');
+  const betaApk = allBetaReleasesData.find(r => r.is_active === 1 && r.channel === 'beta');
 
   // Health Alert if active stable patch has failures or rollbacks
   const alertBox = document.getElementById('dashboard-health-alert');
@@ -420,10 +431,12 @@ function updateDashboardChannelCards() {
   const bpEl = document.getElementById('beta-patch-version');
   const bpMeta = document.getElementById('beta-patch-meta');
   const bsEl = document.getElementById('beta-store-version');
+  const baEl = document.getElementById('beta-apk-version');
   const btnPromotePatch = document.getElementById('btn-promote-beta-patch');
   const btnPromoteStore = document.getElementById('btn-promote-beta-store');
   const btnRbBetaPrev = document.getElementById('btn-rollback-beta-prev');
   const btnRbBetaStore = document.getElementById('btn-rollback-beta-store');
+  const btnDeactBetaApk = document.getElementById('btn-deactivate-beta-apk');
 
   if (bpEl) bpEl.textContent = betaPatch ? `v${betaPatch.version}` : 'همگام با Stable';
   if (bpMeta) {
@@ -435,6 +448,15 @@ function updateDashboardChannelCards() {
     bsEl.textContent = betaStore
       ? `v${betaStore.version_string} (Build ${betaStore.build_number}) — ${betaStore.is_mandatory ? 'اجباری' : 'اختیاری'}`
       : '-';
+  }
+  if (baEl) {
+    baEl.textContent = betaApk
+      ? `v${betaApk.version_name} (Build ${betaApk.version_code})`
+      : '-';
+  }
+  if (btnDeactBetaApk) {
+    btnDeactBetaApk.classList.toggle('hidden', !betaApk);
+    if (betaApk) setButtonBusy(btnDeactBetaApk, false);
   }
   if (btnPromotePatch) {
     if (betaPatch) {
@@ -1045,6 +1067,149 @@ async function deleteStoreRelease(storeId, relName, btn) {
   }
 }
 
+// ==================== BETA-ONLY DIRECT APK RELEASES (STAKEHOLDER) ====================
+function copyRawUrl(relUrl, btn) {
+  const fullUrl = relUrl.startsWith('http') ? relUrl : (window.location.origin + relUrl);
+  navigator.clipboard.writeText(fullUrl).then(() => {
+    showToast('لینک مستقیم دانلود APK در حافظه کپی شد.', 'success');
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = 'کپی شد';
+      setTimeout(() => { btn.textContent = orig; }, 2000);
+    }
+  }).catch(() => {
+    prompt('لینک را کپی کنید:', fullUrl);
+  });
+}
+
+async function loadBetaApkReleases(btn = null) {
+  const tbody = document.getElementById('beta-apk-table-body');
+  if (btn) setButtonBusy(btn, true, '...');
+  if (!currentAppId) {
+    allBetaReleasesData = [];
+    if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center py-8 text-slate-400">ابتدا یک برنامه انتخاب کنید.</td></tr>';
+    updateDashboardChannelCards();
+    if (btn) setButtonBusy(btn, false);
+    return;
+  }
+
+  try {
+    const res = await apiFetch(`${BASE_PATH}/api/releases?app_id=${encodeURIComponent(currentAppId)}`);
+    const data = await res.json();
+    allBetaReleasesData = Array.isArray(data) ? data : (data.releases || []);
+    updateDashboardChannelCards();
+
+    const countEl = document.getElementById('table-beta-apk-count');
+    if (countEl) countEl.textContent = `${allBetaReleasesData.length} نسخه`;
+    if (!tbody) return;
+
+    if (allBetaReleasesData.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center py-8 text-slate-400">هیچ فایل APK مخصوص کارفرما (Beta) آپلود نشده است.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = allBetaReleasesData.map(r => {
+      const isActive = r.is_active === 1;
+      const isForce = r.is_force === 1;
+      const rowClass = isActive ? 'bg-blue-50/40 font-semibold' : 'hover:bg-slate-50';
+      const statusBadge = isActive
+        ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">فعال در Beta</span>'
+        : '<span class="px-2 py-0.5 rounded text-[10px] text-slate-500 bg-slate-100 border border-slate-200">غیرفعال / آرشیو</span>';
+
+      return `
+        <tr class="${rowClass} transition-colors">
+          <td class="py-3 px-3">
+            <div class="flex flex-col">
+              <span class="font-bold text-slate-900 font-mono text-sm" dir="ltr">v${escapeHtml(r.version_name)}</span>
+              <span class="text-[10px] text-slate-500 font-mono" dir="ltr">Build ${r.version_code}</span>
+            </div>
+          </td>
+          <td class="py-3 px-3 text-center">${statusBadge}</td>
+          <td class="py-3 px-3 text-center">
+            <button onclick="toggleForceBetaApk(${r.id}, this)" class="px-2 py-0.5 rounded text-[11px] font-bold border transition-colors ${isForce ? 'bg-red-100 text-red-700 border-red-200' : 'bg-slate-100 text-slate-600 border-slate-200'}">
+              ${isForce ? 'اجباری' : 'اختیاری'}
+            </button>
+          </td>
+          <td class="py-3 px-3 text-center font-mono text-xs">
+            <div class="font-bold text-slate-800" dir="ltr">${escapeHtml(r.formatted_size)}</div>
+            <div class="text-[10px] text-slate-500">${r.download_count || 0} دانلود</div>
+          </td>
+          <td class="py-3 px-3">
+            <span class="text-[10px] text-slate-400 font-mono block" dir="ltr">${escapeHtml(r.created_at)}</span>
+            <span class="text-xs text-slate-700 truncate max-w-xs block" title="${escapeHtml(r.release_notes || '')}">${escapeHtml(r.release_notes || '-')}</span>
+          </td>
+          <td class="py-3 px-3 text-left whitespace-nowrap" dir="ltr">
+            <div class="flex items-center justify-end gap-1.5">
+              ${r.download_url ? `
+                <button onclick="copyRawUrl('${escapeHtml(r.download_url)}', this)" class="h-7 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold">
+                  کپی لینک
+                </button>
+                <a href="${escapeHtml(r.download_url)}" target="_blank" class="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-xs font-bold inline-flex items-center">
+                  دانلود
+                </a>
+              ` : ''}
+              ${isActive ? `
+                <button onclick="deactivateBetaApk(this)" class="h-7 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-bold">
+                  لغو انتشار
+                </button>
+              ` : `
+                <button onclick="activateBetaApk(${r.id}, '${escapeHtml(r.version_name)}', this)" class="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold">
+                  فعال در Beta
+                </button>
+              `}
+              <button onclick="deleteBetaApk(${r.id}, '${escapeHtml(r.version_name)}', this)" class="h-7 px-2 bg-white hover:bg-red-50 text-slate-500 hover:text-red-600 border border-slate-200 rounded-lg text-xs">
+                حذف
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  } catch (e) {
+    if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="text-center py-6 text-red-600">خطا: ${escapeHtml(e.message)}</td></tr>`;
+  } finally {
+    if (btn) setButtonBusy(btn, false);
+  }
+}
+
+async function activateBetaApk(releaseId, versionName, btn) {
+  const ok = await confirmAction('فعال‌سازی APK بتا برای کارفرما', `آیا فایل APK نسخه v${versionName} در کانال Beta فعال شود؟ (کاربران عادی تحت تأثیر قرار نمی‌گیرند)`, false);
+  if (!ok) return;
+  const res = await postJsonAction(`${BASE_PATH}/api/releases/activate`, { app_id: currentAppId, release_id: releaseId, channel: 'beta' }, btn, 'در حال فعال‌سازی...');
+  if (res) {
+    showToast(`فایل APK v${versionName} در کانال Beta فعال شد.`, 'success');
+    await loadApps();
+  }
+}
+
+async function deactivateBetaApk(btn) {
+  const ok = await confirmAction('لغو فایل APK بتا', 'انتشار مستقیم APK برای کارفرما غیرفعال می‌شود و دیگر داخل اپ بتا نمایش داده نمی‌شود. ادامه می‌دهید؟', false);
+  if (!ok) return;
+  const res = await postJsonAction(`${BASE_PATH}/api/releases/activate`, { app_id: currentAppId, release_id: 0, channel: 'beta' }, btn, 'در حال لغو...');
+  if (res) {
+    showToast('فایل APK کانال Beta غیرفعال شد.', 'info');
+    await loadApps();
+  }
+}
+
+async function toggleForceBetaApk(releaseId, btn) {
+  const res = await postJsonAction(`${BASE_PATH}/api/releases/toggle_force`, { release_id: releaseId }, btn, '...');
+  if (res) {
+    showToast('سیاست فایل APK بتا به‌روزرسانی شد.', 'info');
+    await loadBetaApkReleases();
+  }
+}
+
+async function deleteBetaApk(releaseId, versionName, btn) {
+  const ok = await confirmAction('حذف دائمی فایل APK بتا', `آیا از حذف دائمی فایل APK v${versionName} از سرور اطمینان دارید؟`, true);
+  if (!ok) return;
+  const res = await postJsonAction(`${BASE_PATH}/api/releases/delete`, { release_id: releaseId }, btn, '...');
+  if (res) {
+    showToast('فایل APK بتا حذف شد.', 'info');
+    await loadApps();
+  }
+}
+
 // ==================== TELEMETRY & LIVE SIMULATOR ====================
 function renderReportRows(rows) {
   if (!rows || rows.length === 0) {
@@ -1054,8 +1219,8 @@ function renderReportRows(rows) {
     const evtClass = r.event === 'SUCCESS'
       ? 'text-emerald-700'
       : r.event === 'ROLLBACK_TRIGGERED'
-      ? 'text-amber-700'
-      : 'text-red-600';
+        ? 'text-amber-700'
+        : 'text-red-600';
     return `
       <tr>
         <td class="py-2 px-3 font-mono font-bold text-slate-800" dir="ltr">${escapeHtml(r.patch_version || '-')}</td>
@@ -1322,6 +1487,7 @@ function selectApp(appId) {
   renderCurrentAppHeader();
   loadPatches();
   loadStoreReleases();
+  loadBetaApkReleases();
   loadTelemetry();
   renderAppsCards();
   showToast(`برنامه فعال به ${appId} تغییر یافت.`, 'info');
