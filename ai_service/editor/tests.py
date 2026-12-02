@@ -212,3 +212,35 @@ class EditorEndpointsTests(TestCase):
         self.assertEqual(resp.json()["result"], "خروجی از پروایدر دوم")
         self.assertEqual(mock_post.call_count, 2)
         self.assertIn("backup.example", mock_post.call_args_list[1].args[0])
+
+    @override_settings(AI_API_KEY="fake-llm-key")
+    @patch("editor.services.llm_client.requests.post")
+    def test_streaming_decodes_utf8_persian_bytes_when_charset_omitted(self, mock_post):
+        class _FakeStreamResp:
+            encoding = "ISO-8859-1"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_lines(self, decode_unicode=False):
+                assert decode_unicode is False
+                yield 'data: {"choices":[{"delta":{"content":"سلام "}}]}'.encode("utf-8")
+                yield 'data: {"choices":[{"delta":{"content":"تفکر"}}]}'.encode("utf-8")
+                yield b"data: [DONE]"
+
+        mock_post.return_value = _FakeStreamResp()
+        resp = self.client.post(
+            "/v1/editor/refine/",
+            {"action": "proofread", "text": "سلام تفکر", "stream": True},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        raw_chunks = b"".join(resp.streaming_content).decode("utf-8")
+        self.assertIn('"result": "سلام تفکر"', raw_chunks)
