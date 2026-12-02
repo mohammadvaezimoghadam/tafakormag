@@ -3,6 +3,7 @@ Document ingestion and incremental embedding service for ai_service.
 Skips unchanged documents using content_hash and updates vector caches atomically.
 """
 import logging
+import time
 from typing import Any, Dict, List, Optional
 from django.conf import settings
 from django.db import transaction
@@ -24,6 +25,8 @@ class KnowledgeIngestionService:
         batch_size: int = 100,
         force_reembed: bool = False,
         embedding_provider: Optional[Dict[str, Any]] = None,
+        inter_batch_delay: float = 0.0,
+        max_retries: int = 4,
     ) -> Dict[str, Any]:
         if not documents:
             return {
@@ -157,6 +160,7 @@ class KnowledgeIngestionService:
                         texts,
                         model=embedding_model,
                         provider_config=embedding_provider,
+                        max_retries=max_retries,
                     )
                     embed_ts = timezone.now()
                     for doc, vec in zip(chunk, vectors):
@@ -173,6 +177,8 @@ class KnowledgeIngestionService:
                             ],
                         )
                     embedded += len(chunk)
+                    if inter_batch_delay > 0 and idx + batch_size < len(docs_needing_embedding):
+                        time.sleep(inter_batch_delay)
                 except EmbeddingClientError as exc:
                     logger.warning("Batch embedding failed (%d docs): %s", len(chunk), exc)
                     embedding_errors += len(chunk)

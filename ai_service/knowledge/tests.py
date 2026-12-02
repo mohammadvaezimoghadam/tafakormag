@@ -4,6 +4,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from knowledge.models import KnowledgeDocument, KnowledgeSyncState
+from knowledge.services.embedding_client import EmbeddingClient
 from knowledge.services.ingestion_service import KnowledgeIngestionService
 from knowledge.services.normalizer import normalize_text
 from knowledge.services.quran_parser import parse_quran_references
@@ -222,3 +223,25 @@ class IngestionAndHybridSearchTests(TestCase):
         self.assertEqual(top["external_id"], "2:255")
         self.assertIn("اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ", top["content"])
         self.assertTrue(len(top["secondary_content"]) > 10)
+
+    @override_settings(AI_EMBEDDING_API_KEY="fake-embed-key", AI_EMBEDDING_MODEL="test-embed-model")
+    @patch("knowledge.services.embedding_client.time.sleep")
+    @patch("knowledge.services.embedding_client.requests.post")
+    def test_embedding_client_retries_on_429_with_retry_after(self, mock_post, mock_sleep):
+        rate_resp = type("Resp", (), {
+            "status_code": 429,
+            "headers": {"Retry-After": "3"},
+            "raise_for_status": lambda self: None,
+        })()
+        ok_resp = type("Resp", (), {
+            "status_code": 200,
+            "headers": {},
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {"data": [{"index": 0, "embedding": [0.1, 0.2, 0.3]}]},
+        })()
+        mock_post.side_effect = [rate_resp, ok_resp]
+
+        vecs = EmbeddingClient.embed_texts(["متن تست"], max_retries=2)
+        self.assertEqual(vecs, [[0.1, 0.2, 0.3]])
+        self.assertEqual(mock_post.call_count, 2)
+        mock_sleep.assert_called_once_with(3.0)

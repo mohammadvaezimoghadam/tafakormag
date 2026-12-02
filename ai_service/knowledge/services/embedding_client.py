@@ -3,6 +3,7 @@ OpenAI-compatible Embedding API client for ai_service.
 Supports dynamic per-request provider configs (from Tafakor Admin) with .env fallback.
 """
 import logging
+import time
 from typing import Any, Dict, List, Optional
 import requests
 from django.conf import settings
@@ -54,6 +55,7 @@ class EmbeddingClient:
         texts: List[str],
         model: Optional[str] = None,
         provider_config: Optional[Dict[str, Any]] = None,
+        max_retries: int = 0,
     ) -> List[List[float]]:
         if not texts:
             return []
@@ -78,14 +80,40 @@ class EmbeddingClient:
             "input": texts,
         }
 
-        try:
-            resp = requests.post(url, json=payload, headers=headers, timeout=resolved["timeout"])
-            resp.raise_for_status()
-            body = resp.json()
-        except requests.RequestException as exc:
-            raise EmbeddingClientError(f"Embedding HTTP request failed: {exc}") from exc
-        except ValueError as exc:
-            raise EmbeddingClientError(f"Invalid JSON from embedding provider: {exc}") from exc
+        last_exc: Optional[Exception] = None
+        for attempt in range(max_retries + 1):
+            try:
+                resp = requests.post(url, json=payload, headers=headers, timeout=resolved["timeout"])
+                if resp.status_code == 429 and attempt < max_retries:
+                    retry_after_raw = resp.headers.get("Retry-After", "")
+                    try:
+                        wait_sec = min(float(retry_after_raw), 60.0) if retry_after_raw else 0.0
+                    except ValueError:
+                        wait_sec = 0.0
+                    if wait_sec <= 0:
+                        wait_sec = min(10.0 * (2 ** attempt), 60.0)
+                    logger.warning(
+                        "Embedding HTTP 429 rate-limited; retrying in %.1fs (attempt %d/%d)",
+                        wait_sec,
+                        attempt + 1,
+                        max_retries,
+                    )
+                    time.sleep(wait_sec)
+                    continue
+                resp.raise_for_status()
+                body = resp.json()
+                break
+            except requests.RequestException as exc:
+                last_exc = exc
+                if attempt < max_retries:
+                    wait_sec = min(5.0 * (attempt + 1), 30.0)
+                    time.sleep(wait_sec)
+                    continue
+                raise EmbeddingClientError(f"Embedding HTTP request failed: {exc}") from exc
+            except ValueError as exc:
+                raise EmbeddingClientError(f"Invalid JSON from embedding provider: {exc}") from exc
+        else:
+            raise EmbeddingClientError(f"Embedding HTTP request failed: {last_exc}")
 
         items = sorted(body.get("data", []), key=lambda item: item.get("index", 0))
         if len(items) != len(texts):
