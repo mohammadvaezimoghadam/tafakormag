@@ -14,7 +14,7 @@ from .quran_parser import parse_quran_references
 
 try:
     import numpy as np
-except ImportError:  # pragma: no cover
+except Exception:  # pragma: no cover
     np = None
 
 PERSIAN_STOP_WORDS = {
