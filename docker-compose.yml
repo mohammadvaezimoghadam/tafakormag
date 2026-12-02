@@ -9,7 +9,9 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
-      - tafakor_net
+      tafakor_net:
+        aliases:
+          - ai-service
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${DB_USER:-postgres}" ]
       interval: 10s
@@ -44,7 +46,7 @@ services:
       - AI_API_KEY=${AI_API_KEY:-}
       - AI_API_BASE_URL=${AI_API_BASE_URL:-https://openrouter.ai/api/v1}
       - AI_MODEL=${AI_MODEL:-google/gemma-4-31b-it:free}
-      - AI_SERVICE_URL=${AI_SERVICE_URL:-http://ai_service:8010}
+      - AI_SERVICE_URL=${AI_SERVICE_URL:-http://ai-service:8010}
       - AI_SERVICE_API_KEY=${AI_SERVICE_API_KEY:-}
       - FRONTEND_BASE_URL=${FRONTEND_BASE_URL:-https://tafakormag.ir}
     volumes:
@@ -167,7 +169,9 @@ services:
     volumes:
       - ai_postgres_data:/var/lib/postgresql/data
     networks:
-      - tafakor_net
+      tafakor_net:
+        aliases:
+          - ai-service
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${AI_SERVICE_DB_USER:-postgres}" ]
       interval: 10s
@@ -206,7 +210,9 @@ services:
       ai_db:
         condition: service_healthy
     networks:
-      - tafakor_net
+      tafakor_net:
+        aliases:
+          - ai-service
     healthcheck:
       test: [ "CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/v1/health/', timeout=3)\"" ]
       interval: 15s
