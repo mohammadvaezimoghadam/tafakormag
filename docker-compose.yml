@@ -9,9 +9,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
-      tafakor_net:
-        aliases:
-          - ai-service
+      - tafakor_net
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${DB_USER:-postgres}" ]
       interval: 10s
@@ -169,9 +167,7 @@ services:
     volumes:
       - ai_postgres_data:/var/lib/postgresql/data
     networks:
-      tafakor_net:
-        aliases:
-          - ai-service
+      - tafakor_net
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${AI_SERVICE_DB_USER:-postgres}" ]
       interval: 10s
