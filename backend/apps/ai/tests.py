@@ -8,7 +8,8 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from apps.notes.models import AIProviderConfig, EditorAIConfig, EditorAIDailyUsage, Topic
+from apps.ai.models import AIProviderConfig, EditorAIConfig, EditorAIDailyUsage
+from apps.notes.models import Topic
 from apps.subscriptions.models import SubscriptionPlan, UserSubscription
 from apps.subscriptions.utils import invalidate_user_subscription_cache
 from plugins.quran.models import QuranAyah, QuranEdition, QuranSurah
@@ -53,7 +54,6 @@ class EditorAIGatewayTests(APITestCase):
             source="gift",
         )
 
-        # Default config: free limited to 2/day, advanced actions VIP-only
         EditorAIConfig.objects.update_or_create(
             pk=1,
             defaults={
@@ -73,10 +73,11 @@ class EditorAIGatewayTests(APITestCase):
 
     def test_unauthenticated_user_is_rejected(self):
         endpoints = [
+            ("get", "/api/ai/editor/status/", None),
+            ("post", "/api/ai/editor/refine/", {"action": "proofread", "text": "سلام"}),
+            ("post", "/api/ai/editor/quran-suggest/", {"query": "صبر"}),
+            ("post", "/api/ai/editor/enrich-with-quran/", {"text": "متن تستی"}),
             ("get", "/api/notes/editor-ai/status/", None),
-            ("post", "/api/notes/editor-ai/refine/", {"action": "proofread", "text": "سلام"}),
-            ("post", "/api/notes/editor-ai/quran-suggest/", {"query": "صبر"}),
-            ("post", "/api/notes/editor-ai/enrich-with-quran/", {"text": "متن تستی"}),
         ]
         for method, url, payload in endpoints:
             resp = getattr(self.client, method)(url, payload, format="json")
@@ -84,7 +85,7 @@ class EditorAIGatewayTests(APITestCase):
 
     def test_status_endpoint_reflects_free_vs_vip_and_free_for_all(self):
         self.client.force_authenticate(user=self.user)
-        res_free = self.client.get("/api/notes/editor-ai/status/")
+        res_free = self.client.get("/api/ai/editor/status/")
         self.assertEqual(res_free.status_code, status.HTTP_200_OK)
         self.assertFalse(res_free.json()["has_vip"])
         self.assertFalse(res_free.json()["is_free_for_all"])
@@ -92,18 +93,17 @@ class EditorAIGatewayTests(APITestCase):
         self.assertNotIn("tone", res_free.json()["allowed_actions"])
         self.assertIn("proofread", res_free.json()["allowed_actions"])
 
-        # Admin toggles "رایگان برای همه"
         cfg = EditorAIConfig.get_solo()
         cfg.is_free_for_all = True
         cfg.save()
 
-        res_open = self.client.get("/api/notes/editor-ai/status/")
+        res_open = self.client.get("/api/ai/editor/status/")
         self.assertTrue(res_open.json()["is_free_for_all"])
         self.assertTrue(res_open.json()["unlimited"])
         self.assertIn("tone", res_open.json()["allowed_actions"])
         self.assertIn("enrich_with_quran", res_open.json()["allowed_actions"])
 
-    @patch("apps.notes.editor_ai_service.requests.post")
+    @patch("apps.ai.services.requests.post")
     def test_vip_only_action_blocked_when_not_free_for_all_and_unlocked_when_free_for_all(self, mock_post):
         mock_resp = MagicMock(status_code=200)
         mock_resp.json.return_value = {"action": "tone", "tone": "literary", "result": "متن ادبی‌شده"}
@@ -111,9 +111,8 @@ class EditorAIGatewayTests(APITestCase):
 
         self.client.force_authenticate(user=self.user)
 
-        # 1. Non-VIP user blocked from VIP-only action when is_free_for_all=False
         blocked = self.client.post(
-            "/api/notes/editor-ai/refine/",
+            "/api/ai/editor/refine/",
             {"action": "tone", "tone": "literary", "text": "سلام", "topic_id": self.topic.id},
             format="json",
         )
@@ -121,13 +120,12 @@ class EditorAIGatewayTests(APITestCase):
         self.assertEqual(blocked.json()["code"], "subscription_required")
         self.assertEqual(mock_post.call_count, 0)
 
-        # 2. Admin enables "free for all" -> same user succeeds immediately
         cfg = EditorAIConfig.get_solo()
         cfg.is_free_for_all = True
         cfg.save()
 
         allowed = self.client.post(
-            "/api/notes/editor-ai/refine/",
+            "/api/ai/editor/refine/",
             {"action": "tone", "tone": "literary", "text": "سلام", "topic_id": self.topic.id},
             format="json",
         )
@@ -137,7 +135,7 @@ class EditorAIGatewayTests(APITestCase):
         self.assertEqual(sent_payload["topic_title"], "تدبر در قرآن")
         self.assertEqual(mock_post.call_args.kwargs["headers"]["X-Service-Key"], "gateway-secret")
 
-    @patch("apps.notes.editor_ai_service.requests.post")
+    @patch("apps.ai.services.requests.post")
     def test_daily_quota_enforced_for_non_vip_and_bypassed_for_vip(self, mock_post):
         mock_resp = MagicMock(status_code=200)
         mock_resp.json.return_value = {"action": "proofread", "tone": None, "result": "متن اصلاح‌شده"}
@@ -146,38 +144,36 @@ class EditorAIGatewayTests(APITestCase):
         self.client.force_authenticate(user=self.user)
         for _ in range(2):
             ok_resp = self.client.post(
-                "/api/notes/editor-ai/refine/",
+                "/api/ai/editor/refine/",
                 {"action": "proofread", "text": "متن"},
                 format="json",
             )
             self.assertEqual(ok_resp.status_code, status.HTTP_200_OK)
 
-        # 3rd request hits daily limit (2)
         limit_resp = self.client.post(
-            "/api/notes/editor-ai/refine/",
+            "/api/ai/editor/refine/",
             {"action": "proofread", "text": "متن"},
             format="json",
         )
         self.assertEqual(limit_resp.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(limit_resp.json()["code"], "quota_exceeded")
 
-        # VIP user can still use unlimited requests across VIP-only actions & enrich-with-quran
         self.client.force_authenticate(user=self.vip_user)
         vip_resp = self.client.post(
-            "/api/notes/editor-ai/refine/",
+            "/api/ai/editor/refine/",
             {"action": "tone", "tone": "literary", "text": "درباره صبر"},
             format="json",
         )
         self.assertEqual(vip_resp.status_code, status.HTTP_200_OK)
 
         vip_enrich = self.client.post(
-            "/api/notes/editor-ai/enrich-with-quran/",
+            "/api/ai/editor/enrich-with-quran/",
             {"text": "درباره صبر"},
             format="json",
         )
         self.assertEqual(vip_enrich.status_code, status.HTTP_200_OK)
 
-    @patch("apps.notes.editor_ai_service.requests.post")
+    @patch("apps.ai.services.requests.post")
     def test_service_disabled_blocks_all_requests(self, mock_post):
         cfg = EditorAIConfig.get_solo()
         cfg.is_enabled = False
@@ -185,7 +181,7 @@ class EditorAIGatewayTests(APITestCase):
 
         self.client.force_authenticate(user=self.vip_user)
         resp = self.client.post(
-            "/api/notes/editor-ai/refine/",
+            "/api/ai/editor/refine/",
             {"action": "proofread", "text": "متن"},
             format="json",
         )
@@ -193,7 +189,7 @@ class EditorAIGatewayTests(APITestCase):
         self.assertEqual(resp.json()["code"], "service_disabled")
         self.assertEqual(mock_post.call_count, 0)
 
-    @patch("apps.notes.editor_ai_service.requests.post")
+    @patch("apps.ai.services.requests.post")
     def test_quran_suggest_hydrates_selected_translation_edition(self, mock_post):
         surah = QuranSurah.objects.create(
             number=94,
@@ -242,7 +238,7 @@ class EditorAIGatewayTests(APITestCase):
 
         self.client.force_authenticate(user=self.user)
         resp = self.client.post(
-            "/api/notes/editor-ai/quran-suggest/",
+            "/api/ai/editor/quran-suggest/",
             {"query": "آسانی بعد از سختی", "translation_edition_id": "fa.ansarian"},
             format="json",
         )
@@ -251,9 +247,8 @@ class EditorAIGatewayTests(APITestCase):
         self.assertEqual(sug["translation_text"], "پس بی‌تردید با دشواری آسانی است (ترجمه انصاریان)")
         self.assertEqual(sug["translation_edition_id"], "fa.ansarian")
 
-        # Second identical call uses cache (no duplicate upstream HTTP call), still charges quota
         resp2 = self.client.post(
-            "/api/notes/editor-ai/quran-suggest/",
+            "/api/ai/editor/quran-suggest/",
             {"query": "آسانی بعد از سختی", "translation_edition_id": "fa.ansarian"},
             format="json",
         )
@@ -262,7 +257,7 @@ class EditorAIGatewayTests(APITestCase):
         usage = EditorAIDailyUsage.objects.get(user=self.user)
         self.assertEqual(usage.count, 2)
 
-    @patch("apps.notes.editor_ai_service.requests.post")
+    @patch("apps.ai.services.requests.post")
     def test_streaming_refine_proxies_sse_and_records_usage(self, mock_post):
         mock_resp = MagicMock(status_code=200)
         mock_resp.iter_content.return_value = iter([
@@ -273,7 +268,7 @@ class EditorAIGatewayTests(APITestCase):
 
         self.client.force_authenticate(user=self.user)
         resp = self.client.post(
-            "/api/notes/editor-ai/refine/",
+            "/api/ai/editor/refine/",
             {"action": "proofread", "text": "سلام", "stream": True},
             format="json",
         )
@@ -284,7 +279,7 @@ class EditorAIGatewayTests(APITestCase):
         self.assertEqual(EditorAIDailyUsage.objects.get(user=self.user).count, 1)
 
     @override_settings(AI_API_KEY="", AI_MODEL="")
-    @patch("apps.notes.editor_ai_service.requests.post")
+    @patch("apps.ai.services.requests.post")
     def test_db_ai_provider_config_forwarded_without_env_and_key_masked(self, mock_post):
         backup = AIProviderConfig.objects.create(
             name="Backup LLM",
@@ -324,7 +319,7 @@ class EditorAIGatewayTests(APITestCase):
 
         self.client.force_authenticate(user=self.user)
         resp = self.client.post(
-            "/api/notes/editor-ai/refine/",
+            "/api/ai/editor/refine/",
             {"action": "proofread", "text": "متن تست"},
             format="json",
         )
@@ -332,10 +327,8 @@ class EditorAIGatewayTests(APITestCase):
         sent_providers = mock_post.call_args.kwargs["json"]["llm_providers"]
         self.assertEqual([p["name"] for p in sent_providers], [primary.name, backup.name])
         self.assertEqual(sent_providers[0]["api_key"], "sk-primary-1234")
-        # Secret key must never leak in API response to client
         self.assertNotIn("sk-primary-1234", str(resp.json()))
 
-        # Also verify embedding_provider forwarded on quran-suggest
         mock_resp.json.return_value = {"query": "صبر", "search_mode": "hybrid", "suggestions": []}
-        self.client.post("/api/notes/editor-ai/quran-suggest/", {"query": "صبر"}, format="json")
+        self.client.post("/api/ai/editor/quran-suggest/", {"query": "صبر"}, format="json")
         self.assertEqual(mock_post.call_args.kwargs["json"]["embedding_provider"]["model"], emb.model_name)

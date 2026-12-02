@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     'rest_framework.authtoken',
     'corsheaders',
     'apps.accounts',
+    'apps.ai',
     'apps.notes',
     'apps.payments',
     'apps.donations',
