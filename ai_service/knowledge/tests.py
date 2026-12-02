@@ -194,6 +194,59 @@ class IngestionAndHybridSearchTests(TestCase):
         self.assertEqual(lex_resp.json()["search_mode"], "lexical_only")
         self.assertEqual(lex_resp.json()["results"][0]["external_id"], "94:5")
 
+    @patch("knowledge.services.embedding_client.EmbeddingClient.embed_query")
+    @patch("knowledge.services.ingestion_service.EmbeddingClient.embed_texts")
+    def test_lexical_word_boundary_ignores_substring_noise_and_respects_semantic_rank(
+        self, mock_embed_texts, mock_embed_query
+    ):
+        mock_embed_texts.return_value = [
+            [1.0, 0.0, 0.0],  # 2:60 contains "بیاشامید" (substring "امید")
+            [0.0, 1.0, 0.0],  # 94:5 semantically relevant to hope in hardship
+        ]
+        KnowledgeIngestionService.upsert_documents(
+            [
+                {
+                    "source": "quran",
+                    "external_id": "2:60",
+                    "title": "سوره البقرة - آیه 60",
+                    "content": "كُلُوا وَاشْرَبُوا مِن رِّزْقِ اللَّهِ",
+                    "secondary_content": "از روزی خدا بخورید و بیاشامید و چشمه‌ها جاری شد",
+                    "metadata": {"surah_number": 2, "ayah_number": 60},
+                },
+                {
+                    "source": "quran",
+                    "external_id": "94:5",
+                    "title": "سوره الشرح - آیه 5",
+                    "content": "فَإِنَّ مَعَ الْعُسْرِ يُسْرًا",
+                    "secondary_content": "پس بی‌گمان همراه سختی، آسانی هست",
+                    "metadata": {"surah_number": 94, "ayah_number": 5},
+                },
+            ],
+            generate_embeddings=True,
+        )
+
+        # Substring-only lexical search must not match "بیاشامید" for "امید" or "چشمه ها" for "ها"
+        lex_only = self.client.post(
+            "/v1/knowledge/search/",
+            {"query": "امید در سختی‌ها", "sources": ["quran"], "use_embeddings": False},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(lex_only.status_code, 200)
+        ids = [r["external_id"] for r in lex_only.json()["results"]]
+        self.assertEqual(ids, ["94:5"])
+
+        # Hybrid search ranks semantic hit first over unrelated partial lexical hits
+        mock_embed_query.return_value = [0.0, 0.65, 0.0]
+        hybrid = self.client.post(
+            "/v1/knowledge/search/",
+            {"query": "امید در سختی‌ها", "sources": ["quran"]},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(hybrid.status_code, 200)
+        self.assertEqual(hybrid.json()["results"][0]["external_id"], "94:5")
+
     def test_sync_quran_index_sample_command_is_idempotent(self):
         call_command("sync_quran_index", "--sample", "--skip-embeddings")
         count_first = KnowledgeDocument.objects.filter(source="quran").count()
