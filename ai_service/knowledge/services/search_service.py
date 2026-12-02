@@ -4,6 +4,7 @@ Caches packed embeddings per source in memory for sub-10ms search across 6,236 a
 """
 import array
 import math
+import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 from django.db.models import Q
@@ -17,11 +18,15 @@ try:
 except Exception:  # pragma: no cover
     np = None
 
-PERSIAN_STOP_WORDS = {
-    "از", "به", "با", "در", "بر", "تا", "را", "که", "این", "آن", "های",
+_RAW_PERSIAN_STOP_WORDS = {
+    "از", "به", "با", "در", "بر", "تا", "را", "که", "این", "آن", "ها", "های", "هایی",
     "است", "هست", "بود", "شد", "برای", "درباره", "مورد", "یک", "یه",
-    "آیه", "سوره", "قرآن", "چی", "چیه", "کدام", "کدوم", "می", "های", "و",
+    "آیه", "سوره", "قرآن", "چی", "چیه", "کدام", "کدوم", "می", "و",
+    "یا", "اما", "اگر", "هم", "نیز", "پس", "ولی", "چون", "وقتی",
+    "خود", "من", "تو", "او", "ما", "شما", "ایشان", "آنها", "اینها",
+    "همه", "هر", "هیچ", "چه", "چرا", "چگونه",
 }
+PERSIAN_STOP_WORDS = {normalize_text(w) for w in _RAW_PERSIAN_STOP_WORDS if normalize_text(w)}
 
 _VECTOR_INDEX_LOCK = threading.Lock()
 _VECTOR_INDEX_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -144,6 +149,10 @@ def _extract_meaningful_tokens(norm_query: str) -> List[str]:
     return tokens[:8]
 
 
+def _word_boundary_regex(phrase: str) -> str:
+    return rf"(^|\s){re.escape(phrase)}(\s|$)"
+
+
 def _lexical_candidates(
     source: str,
     norm_query: str,
@@ -158,22 +167,36 @@ def _lexical_candidates(
     if topic_id is not None:
         qs = qs.filter(topic_id=topic_id)
 
-    q_filter = Q()
+    token_patterns = {token: _word_boundary_regex(token) for token in tokens}
+    candidate_rows: Dict[int, str] = {}
+
+    # 1. Prefer documents matching ALL tokens together (whole-word boundaries)
+    if len(tokens) > 1:
+        and_filter = Q()
+        for token in tokens:
+            and_filter &= Q(normalized_content__regex=token_patterns[token])
+        for doc_id, norm_content in qs.filter(and_filter).values_list("id", "normalized_content")[: max(limit * 5, 50)]:
+            candidate_rows[doc_id] = norm_content
+
+    # 2. Backfill per token so common tokens cannot crowd out rarer words
+    per_token_cap = max(limit * 4, 40)
     for token in tokens:
-        q_filter |= Q(normalized_content__icontains=token)
+        sub_qs = qs.filter(normalized_content__regex=token_patterns[token])
+        if candidate_rows:
+            sub_qs = sub_qs.exclude(id__in=candidate_rows.keys())
+        for doc_id, norm_content in sub_qs.values_list("id", "normalized_content")[:per_token_cap]:
+            candidate_rows[doc_id] = norm_content
 
-    candidates = list(
-        qs.filter(q_filter).values_list("id", "normalized_content")[: max(limit * 10, 60)]
-    )
-
+    phrase_regex = re.compile(_word_boundary_regex(norm_query)) if len(tokens) > 1 else None
     scores: Dict[int, float] = {}
     token_count = len(tokens)
-    for doc_id, norm_content in candidates:
-        matched = sum(1 for tok in tokens if tok in norm_content)
+    for doc_id, norm_content in candidate_rows.items():
+        doc_words = set(norm_content.split())
+        matched = sum(1 for tok in tokens if tok in doc_words)
         if matched == 0:
             continue
         score = matched / token_count
-        if norm_query in norm_content:
+        if phrase_regex is not None and phrase_regex.search(norm_content):
             score = min(1.0, score + 0.25)
         scores[doc_id] = round(score, 4)
 
@@ -288,13 +311,16 @@ class HybridKnowledgeSearchService:
                 v_score = vector_scores.get(doc_id, 0.0)
                 l_score = lexical_scores.get(doc_id, 0.0)
                 if v_score > 0 and l_score > 0:
-                    fused = 0.7 * v_score + 0.3 * l_score
+                    fused = min(0.99, v_score + 0.20 * l_score)
                     match_type = "hybrid"
                 elif v_score > 0:
                     fused = v_score
                     match_type = "semantic"
+                elif vector_scores:
+                    fused = (0.42 * l_score) if l_score >= 0.99 else (0.25 * l_score)
+                    match_type = "lexical"
                 else:
-                    fused = l_score * 0.85
+                    fused = l_score
                     match_type = "lexical"
 
                 results_by_key[key] = _format_document(doc, score=fused, match_type=match_type)
