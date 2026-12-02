@@ -1,4 +1,6 @@
 from datetime import timedelta
+from unittest.mock import MagicMock, patch
+from django.test import override_settings
 from django.utils import timezone
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
@@ -193,3 +195,142 @@ class SubscriptionSystemTests(APITestCase):
         self.assertTrue(has_active_subscription(self.user, 'quran'))
         self.assertTrue(has_active_subscription(self.user, 'golshan_raz'))
         self.assertTrue(has_active_subscription(self.user, 'hafez'))
+
+    @override_settings(
+        MYKET_SANDBOX=False,
+        MYKET_ACCESS_TOKEN='test_myket_access_token',
+        MYKET_PACKAGE_NAME='com.qurantafakor.app',
+    )
+    @patch('apps.subscriptions.services.MyketVerificationService.get_session')
+    def test_myket_verify_purchase_success(self, mock_get_session):
+        """تست وریفای موفق خرید مایکت با ارسال X-Access-Token و ثبت source=myket"""
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.text = '{"purchaseState": 0}'
+        mock_response.json.return_value = {
+            'kind': 'androidpublisher#productPurchase',
+            'purchaseTime': 1710000000000,
+            'developerPayload': 'tafakor_sub_vip_1m',
+            'purchaseState': 0,
+            'consumptionState': 0,
+        }
+        mock_session = MagicMock()
+        mock_session.get.return_value = mock_response
+        mock_get_session.return_value = mock_session
+
+        self.client.force_authenticate(user=self.user)
+        res = self.client.post(
+            '/api/subscriptions/verify/',
+            data={
+                'sku': 'sub_vip_1m',
+                'purchase_token': 'myket_real_token_001',
+                'marketplace': 'myket',
+                'package_name': 'com.qurantafakor.app',
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        data = res.json()
+        self.assertTrue(data['success'])
+        self.assertEqual(data['subscription']['remaining_days'], 30)
+
+        mock_session.get.assert_called_once_with(
+            'https://developer.myket.ir/api/applications/com.qurantafakor.app/purchases/products/sub_vip_1m/tokens/myket_real_token_001',
+            headers={
+                'X-Access-Token': 'test_myket_access_token',
+                'Accept': 'application/json',
+            },
+            timeout=10,
+        )
+
+        sub = UserSubscription.objects.get(user=self.user, plugin_identifier='quran')
+        self.assertEqual(sub.source, 'myket')
+        log = PurchaseVerificationLog.objects.get(purchase_token='myket_real_token_001')
+        self.assertEqual(log.marketplace, 'myket')
+        self.assertTrue(log.is_verified)
+
+    @override_settings(
+        MYKET_SANDBOX=False,
+        MYKET_ACCESS_TOKEN='test_myket_access_token',
+    )
+    @patch('apps.subscriptions.services.MyketVerificationService.get_session')
+    def test_myket_canceled_purchase_state_rejected(self, mock_get_session):
+        """تست رد خرید لغوشده در مایکت (purchaseState != 0)"""
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.text = '{"purchaseState": 1}'
+        mock_response.json.return_value = {'purchaseState': 1}
+        mock_session = MagicMock()
+        mock_session.get.return_value = mock_response
+        mock_get_session.return_value = mock_session
+
+        self.client.force_authenticate(user=self.user)
+        res = self.client.post(
+            '/api/subscriptions/verify/',
+            data={
+                'sku': 'sub_vip_1m',
+                'purchase_token': 'myket_canceled_tok_001',
+                'marketplace': 'myket',
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(has_active_subscription(self.user, 'quran'))
+
+    @override_settings(MYKET_SANDBOX=True)
+    def test_myket_same_token_retry_is_idempotent_and_renewal_extends(self):
+        """تست جلوگیری از تمدید تکراری یک توکن مایکت و تمدید با توکن جدید"""
+        self.client.force_authenticate(user=self.user)
+        url = '/api/subscriptions/verify/'
+
+        res1 = self.client.post(
+            url,
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'mock_myket_tok_1', 'marketplace': 'myket'},
+            format='json',
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        first_expiry = res1.json()['subscription']['expires_at']
+
+        # ارسال مجدد همان توکن توسط همان کاربر نباید ۳۰ روز اضافه کند
+        res_retry = self.client.post(
+            url,
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'mock_myket_tok_1', 'marketplace': 'myket'},
+            format='json',
+        )
+        self.assertEqual(res_retry.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_retry.json()['subscription']['expires_at'], first_expiry)
+
+        # خرید بعدی با توکن جدید باید ۹۰ روز به انتهای اشتراک فعلی اضافه کند
+        res2 = self.client.post(
+            url,
+            data={'sku': 'sub_vip_3m', 'purchase_token': 'mock_myket_tok_2', 'marketplace': 'myket'},
+            format='json',
+        )
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(res2.json()['subscription']['remaining_days'], 119)
+
+    @override_settings(MYKET_SANDBOX=True)
+    def test_myket_replay_attack_and_unsupported_marketplace_rejected(self):
+        """تست جلوگیری از سوءاستفاده توکن مایکت توسط کاربر دیگر و رد فروشگاه نامعتبر"""
+        self.client.force_authenticate(user=self.user)
+        res1 = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'mock_myket_replay', 'marketplace': 'myket'},
+            format='json',
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(user=self.user2)
+        res2 = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'mock_myket_replay', 'marketplace': 'myket'},
+            format='json',
+        )
+        self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
+
+        res_bad_store = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'mock_bad_store', 'marketplace': 'unknown'},
+            format='json',
+        )
+        self.assertEqual(res_bad_store.status_code, status.HTTP_400_BAD_REQUEST)

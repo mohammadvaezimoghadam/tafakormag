@@ -15,6 +15,18 @@ from .utils import invalidate_user_subscription_cache
 
 logger = logging.getLogger(__name__)
 
+SUPPORTED_MARKETPLACES = {'cafebazaar', 'myket'}
+
+
+def _build_retry_session() -> requests.Session:
+    """تولید نشست HTTP دارای Connection Pool و ریترای خودکار برای وب‌سرویس مارکت‌ها"""
+    session = requests.Session()
+    retries = Retry(total=2, backoff_factor=0.3, status_forcelist=[500, 502, 503, 504])
+    adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=retries)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
 
 class BazaarVerificationService:
     """
@@ -32,12 +44,7 @@ class BazaarVerificationService:
     def get_session(cls) -> requests.Session:
         """تولید یا بازاستفاده از نشست HTTP دارای Connection Pool"""
         if cls._session is None:
-            session = requests.Session()
-            retries = Retry(total=2, backoff_factor=0.3, status_forcelist=[500, 502, 503, 504])
-            adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=retries)
-            session.mount("https://", adapter)
-            session.mount("http://", adapter)
-            cls._session = session
+            cls._session = _build_retry_session()
         return cls._session
 
     @classmethod
@@ -146,6 +153,91 @@ class BazaarVerificationService:
             return False, {}, f"خطای شبکه در ارتباط با کافه‌بازار: {str(e)}"
 
 
+class MyketVerificationService:
+    """
+    سرویس اعتبارسنجی توکن‌های خرید درون‌برنامه‌ای با سرور توسعه‌دهندگان مایکت.
+    محصولات مایکت از نوع مصرف‌شدنی (Consumable) هستند و پس از تایید، تاریخ انقضا توسط بک‌اند محاسبه می‌شود.
+    """
+    BASE_API_URL = "https://developer.myket.ir/api"
+
+    _session = None
+
+    @classmethod
+    def get_session(cls) -> requests.Session:
+        """تولید یا بازاستفاده از نشست HTTP دارای Connection Pool"""
+        if cls._session is None:
+            cls._session = _build_retry_session()
+        return cls._session
+
+    @classmethod
+    def verify_purchase(
+        cls,
+        package_name: str,
+        sku: str,
+        purchase_token: str,
+    ) -> tuple[bool, dict, str | None]:
+        """
+        اعتبارسنجی رسمی خرید محصول مصرف‌شدنی در وب‌سرویس مایکت.
+        خروجی: (is_valid, raw_payload, error_message)
+        """
+        is_mock_token = purchase_token.startswith(('mock_', 'test_', 'demo_', 'dev_'))
+        is_sandbox = getattr(settings, 'MYKET_SANDBOX', True)
+        access_token = getattr(settings, 'MYKET_ACCESS_TOKEN', '').strip()
+
+        if is_sandbox and (is_mock_token or not access_token):
+            logger.info(f"Simulating Myket purchase verification for SKU={sku}, Token={purchase_token[:15]}...")
+            mock_payload = {
+                "kind": "androidpublisher#productPurchase",
+                "purchaseTime": int(timezone.now().timestamp() * 1000),
+                "developerPayload": "",
+                "purchaseState": 0,
+                "consumptionState": 0,
+                "mock": True,
+            }
+            return True, mock_payload, None
+
+        if not access_token:
+            return False, {}, "توکن دسترسی وب‌سرویس توسعه‌دهنده مایکت روی سرور پیکربندی نشده است."
+
+        endpoint = (
+            f"{cls.BASE_API_URL}/applications/{package_name}"
+            f"/purchases/products/{sku}/tokens/{purchase_token}"
+        )
+        headers = {
+            'X-Access-Token': access_token,
+            'Accept': 'application/json',
+        }
+
+        try:
+            response = cls.get_session().get(endpoint, headers=headers, timeout=10)
+            try:
+                data = response.json() if response.text else {}
+            except Exception:
+                data = {'raw': response.text}
+
+            if response.status_code == 200:
+                if data.get('purchaseState') == 0:
+                    return True, data, None
+                logger.warning(f"Myket verification returned non-purchased state: {data}")
+                return False, data, "وضعیت خرید در مایکت نامعتبر یا لغو شده است."
+
+            err_msg = (
+                data.get('message')
+                or data.get('error_description')
+                or data.get('error')
+                or f"خطای استعلام از مایکت ({response.status_code})"
+            )
+            logger.warning(f"Myket verification rejected: status={response.status_code}, data={data}")
+            return False, data, str(err_msg)
+
+        except requests.Timeout:
+            logger.error("Myket verification timed out after 10 seconds.")
+            return False, {}, "پاسخی از وب‌سرویس مایکت دریافت نشد (مهلت زمانی به پایان رسید)."
+        except Exception as e:
+            logger.exception(f"Unexpected exception during Myket verification: {e}")
+            return False, {}, f"خطای شبکه در ارتباط با مایکت: {str(e)}"
+
+
 class SubscriptionService:
     """
     سرویس جامع مدیریت مالی، تمدید اشتراک و جلوگیری از تقلب
@@ -168,9 +260,13 @@ class SubscriptionService:
 
         sku = (sku or '').strip()
         purchase_token = (purchase_token or '').strip()
+        marketplace = (marketplace or 'cafebazaar').strip().lower()
 
         if not sku or not purchase_token:
             raise ValidationError({'detail': 'ارسال شناسه محصول (SKU) و توکن خرید الزامی است.'})
+
+        if marketplace not in SUPPORTED_MARKETPLACES:
+            raise ValidationError({'marketplace': f"فروشگاه '{marketplace}' پشتیبانی نمی‌شود."})
 
         # یافتن پلن مورد ادعا
         try:
@@ -178,24 +274,46 @@ class SubscriptionService:
         except SubscriptionPlan.DoesNotExist:
             raise ValidationError({'sku': f"طرح اشتراکی معتبر با شناسه '{sku}' یافت نشد."})
 
-        effective_package = package_name or getattr(settings, 'BAZAAR_PACKAGE_NAME', 'com.qurantafakor.app')
+        default_pkg_setting = 'MYKET_PACKAGE_NAME' if marketplace == 'myket' else 'BAZAAR_PACKAGE_NAME'
+        effective_package = (package_name or '').strip() or getattr(settings, default_pkg_setting, 'com.qurantafakor.app')
 
-        # ۱. بررسی امنیتی: جلوگیری قطعی از سوءاستفاده از توکن تکراری توسط کاربر دیگر (Replay Attack)
+        # ۱. بررسی امنیتی: جلوگیری قطعی از سوءاستفاده از توکن تکراری (Replay Attack و تمدید مضاعف)
         existing_log = PurchaseVerificationLog.objects.filter(
             purchase_token=purchase_token
         ).first()
 
-        if existing_log and existing_log.is_verified and existing_log.user_id != user.id:
-            raise ValidationError({
-                'purchase_token': 'این توکن خرید قبلاً توسط کاربر دیگری در سامانه ثبت و استفاده شده است.'
-            })
+        if existing_log and existing_log.is_verified:
+            if existing_log.user_id != user.id:
+                raise ValidationError({
+                    'purchase_token': 'این توکن خرید قبلاً توسط کاربر دیگری در سامانه ثبت و استفاده شده است.'
+                })
+            if existing_log.sku != sku:
+                raise ValidationError({
+                    'purchase_token': 'این توکن خرید قبلاً برای پلن دیگری ثبت شده است.'
+                })
+            if marketplace == 'myket':
+                existing_sub = UserSubscription.objects.filter(
+                    user=user,
+                    plugin_identifier=plan.plugin_identifier,
+                ).order_by('-expires_at').first()
+                if existing_sub:
+                    return existing_sub, existing_log
 
-        # ۲. استعلام زنده و رسمی از کافه‌بازار
-        is_valid, payload, error_msg = BazaarVerificationService.verify_subscription(
-            package_name=effective_package,
-            sku=sku,
-            purchase_token=purchase_token
-        )
+        # ۲. استعلام زنده و رسمی از وب‌سرویس فروشگاه مربوطه (کافه‌بازار یا مایکت)
+        if marketplace == 'myket':
+            is_valid, payload, error_msg = MyketVerificationService.verify_purchase(
+                package_name=effective_package,
+                sku=sku,
+                purchase_token=purchase_token,
+            )
+            default_verify_error = 'تایید خرید در وب‌سرویس مایکت ناموفق بود.'
+        else:
+            is_valid, payload, error_msg = BazaarVerificationService.verify_subscription(
+                package_name=effective_package,
+                sku=sku,
+                purchase_token=purchase_token
+            )
+            default_verify_error = 'تایید خرید در وب‌سرویس کافه‌بازار ناموفق بود.'
 
         # ۳. ثبت یا به‌روزرسانی گزارش شفاف در لاگ‌های وریفای (امکان تلاش مجدد در صورت خطای موقت قبلی)
         verification_log, _ = PurchaseVerificationLog.objects.update_or_create(
@@ -213,7 +331,7 @@ class SubscriptionService:
 
         if not is_valid:
             raise ValidationError({
-                'detail': error_msg or 'تایید خرید در وب‌سرویس کافه‌بازار ناموفق بود.'
+                'detail': error_msg or default_verify_error
             })
 
         with transaction.atomic():
