@@ -14,6 +14,7 @@ class Command(BaseCommand):
         parser.add_argument("--translation-file", type=str, help="Path to Persian translation JSON file")
         parser.add_argument("--sample", action="store_true", help="Use sample_quran.json for lightweight testing")
         parser.add_argument("--batch-size", type=int, default=100, help="Embedding batch size (default: 100)")
+        parser.add_argument("--delay", type=float, default=1.5, help="Seconds to pause between embedding batches (default: 1.5)")
         parser.add_argument("--skip-embeddings", action="store_true", help="Index text only without calling embedding API")
         parser.add_argument(
             "--skip-embeddings-if-unconfigured",
@@ -32,6 +33,7 @@ class Command(BaseCommand):
                 skip_embeddings=bool(options.get("skip_embeddings")),
                 skip_embeddings_if_unconfigured=bool(options.get("skip_embeddings_if_unconfigured")),
                 force=bool(options.get("force")),
+                inter_batch_delay=float(options.get("delay", 1.5)),
             )
         except FileNotFoundError as exc:
             raise CommandError(str(exc)) from exc

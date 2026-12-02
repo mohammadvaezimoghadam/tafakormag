@@ -95,6 +95,7 @@ def sync_quran_dataset(
     skip_embeddings_if_unconfigured: bool = False,
     force: bool = False,
     embedding_provider: Optional[Dict[str, Any]] = None,
+    inter_batch_delay: float = 0.0,
 ) -> Dict[str, Any]:
     data_dir = Path(settings.QURAN_DATA_DIR)
     if not data_dir.exists():
@@ -159,4 +160,5 @@ def sync_quran_dataset(
         batch_size=batch_size,
         force_reembed=force,
         embedding_provider=embedding_provider,
+        inter_batch_delay=inter_batch_delay,
     )
