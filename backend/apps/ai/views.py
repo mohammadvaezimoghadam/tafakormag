@@ -48,7 +48,9 @@ class EditorAIRefineView(APIView):
                     tone=data.get("tone"),
                     topic_id=data.get("topic_id"),
                 )
-                response = StreamingHttpResponse(stream_gen, content_type="text/event-stream")
+                response = StreamingHttpResponse(
+                    stream_gen, content_type="text/event-stream; charset=utf-8"
+                )
                 response["Cache-Control"] = "no-cache"
                 response["X-Accel-Buffering"] = "no"
                 return response

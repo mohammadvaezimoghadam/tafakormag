@@ -180,10 +180,11 @@ class LLMClient:
                     url, json=payload, headers=headers, timeout=req_timeout, stream=True
                 ) as resp:
                     resp.raise_for_status()
-                    for raw_line in resp.iter_lines(decode_unicode=True):
+                    resp.encoding = "utf-8"
+                    for raw_line in resp.iter_lines(decode_unicode=False):
                         if not raw_line:
                             continue
-                        line = raw_line.strip()
+                        line = raw_line.decode("utf-8", errors="replace").strip()
                         if line.startswith(":") or not line.startswith("data:"):
                             continue
                         data_str = line[5:].strip()

@@ -159,8 +159,8 @@ class EditorAIService:
                 distilled = LLMClient.chat_completion(
                     messages=build_quran_intent_messages(cleaned),
                     temperature=0.1,
-                    max_tokens=40,
-                    timeout=10,
+                    max_tokens=80,
+                    timeout=18,
                     provider_configs=llm_providers,
                 )
                 if distilled and distilled != cleaned:
@@ -202,8 +202,8 @@ class EditorAIService:
                 distilled = LLMClient.chat_completion(
                     messages=build_quran_intent_messages(cleaned),
                     temperature=0.15,
-                    max_tokens=48,
-                    timeout=10,
+                    max_tokens=80,
+                    timeout=18,
                     provider_configs=llm_providers,
                 )
                 if distilled:

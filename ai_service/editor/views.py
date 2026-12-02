@@ -33,7 +33,9 @@ class EditorRefineView(APIView):
                 topic_description=data.get("topic_description", ""),
                 llm_providers=llm_providers,
             )
-            response = StreamingHttpResponse(sse_stream, content_type="text/event-stream")
+            response = StreamingHttpResponse(
+                sse_stream, content_type="text/event-stream; charset=utf-8"
+            )
             response["Cache-Control"] = "no-cache"
             response["X-Accel-Buffering"] = "no"
             return response
