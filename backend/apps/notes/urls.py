@@ -4,7 +4,7 @@ from .views import (
     PostViewSet, TopicViewSet, ImportTaskViewSet, TopicFAQViewSet,
     PostEditProposalViewSet, PostEditHistoryViewSet
 )
-from .editor_ai_views import (
+from apps.ai.views import (
     EditorAIStatusView,
     EditorAIRefineView,
     EditorAIQuranSuggestView,

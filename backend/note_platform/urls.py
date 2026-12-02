@@ -57,6 +57,7 @@ urlpatterns = [
     path('api/auth/', include('apps.accounts.urls')),
     path('api/v1/accounts/', include('apps.accounts.urls')),
     path('api/accounts/', include('apps.accounts.urls')),
+    path('api/ai/', include('apps.ai.urls')),
     path('api/notes/', include('apps.notes.urls')),
     path('api/bot/', include('apps.notes.bot_urls')),
     path('api/v1/payments/', include('apps.payments.urls')),

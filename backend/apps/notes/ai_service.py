@@ -5,7 +5,8 @@ import urllib.request
 import urllib.error
 from django.conf import settings
 from django.db.models import Q
-from apps.notes.models import AIProviderConfig, Topic, Post, TopicFAQ, TopicChatSession, TopicChatMessage
+from apps.ai.models import AIProviderConfig
+from apps.notes.models import Topic, Post, TopicFAQ, TopicChatSession, TopicChatMessage
 
 logger = logging.getLogger(__name__)
 

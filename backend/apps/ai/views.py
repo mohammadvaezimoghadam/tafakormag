@@ -1,42 +1,15 @@
 from django.http import StreamingHttpResponse
-from rest_framework import serializers, status
+from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .editor_ai_service import EditorAIGatewayError, EditorAIGatewayService
-
-
-class GatewayRefineRequestSerializer(serializers.Serializer):
-    action = serializers.ChoiceField(
-        choices=["proofread", "tone", "continue", "polish_post", "summarize"]
-    )
-    text = serializers.CharField(required=True, allow_blank=False, max_length=12000)
-    tone = serializers.ChoiceField(
-        choices=["literary", "educational", "concise", "friendly", "formal"],
-        required=False,
-        allow_null=True,
-        default=None,
-    )
-    topic_id = serializers.IntegerField(required=False, allow_null=True, default=None)
-    stream = serializers.BooleanField(required=False, default=False)
-
-
-class GatewayQuranSuggestRequestSerializer(serializers.Serializer):
-    query = serializers.CharField(required=True, allow_blank=False, max_length=1000)
-    limit = serializers.IntegerField(required=False, min_value=1, max_value=20, default=5)
-    translation_edition_id = serializers.CharField(
-        required=False, allow_blank=True, allow_null=True, max_length=64, default=None
-    )
-
-
-class GatewayEnrichQuranRequestSerializer(serializers.Serializer):
-    text = serializers.CharField(required=True, allow_blank=False, max_length=12000)
-    limit = serializers.IntegerField(required=False, min_value=1, max_value=10, default=3)
-    explain = serializers.BooleanField(required=False, default=True)
-    translation_edition_id = serializers.CharField(
-        required=False, allow_blank=True, allow_null=True, max_length=64, default=None
-    )
+from .serializers import (
+    GatewayEnrichQuranRequestSerializer,
+    GatewayQuranSuggestRequestSerializer,
+    GatewayRefineRequestSerializer,
+)
+from .services import EditorAIGatewayError, EditorAIGatewayService
 
 
 def _gateway_error_response(exc: EditorAIGatewayError) -> Response:
@@ -47,7 +20,7 @@ def _gateway_error_response(exc: EditorAIGatewayError) -> Response:
 
 
 class EditorAIStatusView(APIView):
-    """GET /api/notes/editor-ai/status/ - Returns user's AI editor quota & free/VIP status."""
+    """GET /api/ai/editor/status/ - Returns user's AI editor quota & free/VIP status."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -58,7 +31,7 @@ class EditorAIStatusView(APIView):
 
 
 class EditorAIRefineView(APIView):
-    """POST /api/notes/editor-ai/refine/ - Authenticated proxy for AI text refinement & SSE."""
+    """POST /api/ai/editor/refine/ - Authenticated proxy for AI text refinement & SSE."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
@@ -93,7 +66,7 @@ class EditorAIRefineView(APIView):
 
 
 class EditorAIQuranSuggestView(APIView):
-    """POST /api/notes/editor-ai/quran-suggest/ - Smart Quran lookup hydrated with local edition."""
+    """POST /api/ai/editor/quran-suggest/ - Smart Quran lookup hydrated with local edition."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
@@ -114,7 +87,7 @@ class EditorAIQuranSuggestView(APIView):
 
 
 class EditorAIEnrichQuranView(APIView):
-    """POST /api/notes/editor-ai/enrich-with-quran/ - Suggests relevant ayahs for a draft."""
+    """POST /api/ai/editor/enrich-with-quran/ - Suggests relevant ayahs for a draft."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request):

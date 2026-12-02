@@ -1,6 +1,7 @@
 """
 Gateway service in main Tafakor backend connecting authenticated users (Web & Quran App)
-to the decoupled ai_service microservice with quota, VIP/free-for-all controls, and QuranAyah hydration.
+to the decoupled ai_service microservice with quota, VIP/free-for-all controls,
+Admin-managed AIProviderConfig, and QuranAyah hydration.
 """
 import hashlib
 import logging
@@ -12,7 +13,8 @@ from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
-from apps.notes.models import AIProviderConfig, EditorAIConfig, EditorAIDailyUsage, Topic
+from apps.ai.models import AIProviderConfig, EditorAIConfig, EditorAIDailyUsage
+from apps.notes.models import Topic
 from apps.subscriptions.utils import has_active_subscription
 
 logger = logging.getLogger(__name__)
@@ -201,18 +203,17 @@ class EditorAIGatewayService:
         }
 
     @classmethod
-    def get_llm_provider_configs(cls) -> List[Dict[str, Any]]:
-        config = EditorAIConfig.get_solo()
+    def _collect_provider_configs(cls, pinned_provider: Optional[AIProviderConfig], purpose: str) -> List[Dict[str, Any]]:
         configs: List[Dict[str, Any]] = []
         seen = set()
 
-        if config.llm_provider and config.llm_provider.is_active and (config.llm_provider.api_key or "").strip():
-            item = config.llm_provider.to_runtime_dict()
+        if pinned_provider and pinned_provider.is_active and (pinned_provider.api_key or "").strip():
+            item = pinned_provider.to_runtime_dict()
             key = (item["base_url"], item["model"], item["api_key"])
             seen.add(key)
             configs.append(item)
 
-        for item in AIProviderConfig.get_active_runtime_configs(AIProviderConfig.PURPOSE_LLM):
+        for item in AIProviderConfig.get_active_runtime_configs(purpose):
             key = (item["base_url"], item["model"], item["api_key"])
             if key not in seen:
                 seen.add(key)
@@ -220,27 +221,14 @@ class EditorAIGatewayService:
         return configs
 
     @classmethod
+    def get_llm_provider_configs(cls) -> List[Dict[str, Any]]:
+        config = EditorAIConfig.get_solo()
+        return cls._collect_provider_configs(config.llm_provider, AIProviderConfig.PURPOSE_LLM)
+
+    @classmethod
     def get_embedding_provider_configs(cls) -> List[Dict[str, Any]]:
         config = EditorAIConfig.get_solo()
-        configs: List[Dict[str, Any]] = []
-        seen = set()
-
-        if (
-            config.embedding_provider
-            and config.embedding_provider.is_active
-            and (config.embedding_provider.api_key or "").strip()
-        ):
-            item = config.embedding_provider.to_runtime_dict()
-            key = (item["base_url"], item["model"], item["api_key"])
-            seen.add(key)
-            configs.append(item)
-
-        for item in AIProviderConfig.get_active_runtime_configs(AIProviderConfig.PURPOSE_EMBEDDING):
-            key = (item["base_url"], item["model"], item["api_key"])
-            if key not in seen:
-                seen.add(key)
-                configs.append(item)
-        return configs
+        return cls._collect_provider_configs(config.embedding_provider, AIProviderConfig.PURPOSE_EMBEDDING)
 
     @classmethod
     def refine(
@@ -353,7 +341,6 @@ class EditorAIGatewayService:
             result = cls._post_json("/v1/quran/suggest/", payload)
             cache.set(cache_key, result, timeout=600)
         else:
-            # Copy shallowly to avoid mutating cached suggestion dicts during hydration
             result = {
                 **result,
                 "suggestions": [dict(item) for item in result.get("suggestions", [])],
