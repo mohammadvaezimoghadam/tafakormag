@@ -135,6 +135,13 @@ BAZAAR_CLIENT_ID = os.getenv('BAZAAR_CLIENT_ID', config('BAZAAR_CLIENT_ID', defa
 BAZAAR_CLIENT_SECRET = os.getenv('BAZAAR_CLIENT_SECRET', config('BAZAAR_CLIENT_SECRET', default=''))
 BAZAAR_REFRESH_TOKEN = os.getenv('BAZAAR_REFRESH_TOKEN', config('BAZAAR_REFRESH_TOKEN', default=''))
 BAZAAR_PACKAGE_NAME = os.getenv('BAZAAR_PACKAGE_NAME', config('BAZAAR_PACKAGE_NAME', default='com.qurantafakor.app'))
+
+# ==============================================================================
+# پیکربندی وب‌سرویس توسعه‌دهندگان مایکت (Myket In-App Purchase API)
+# ==============================================================================
+MYKET_SANDBOX = str(os.getenv('MYKET_SANDBOX', config('MYKET_SANDBOX', default='True'))).strip().lower() in ('true', '1', 'yes')
+MYKET_ACCESS_TOKEN = os.getenv('MYKET_ACCESS_TOKEN', config('MYKET_ACCESS_TOKEN', default='')).strip()
+MYKET_PACKAGE_NAME = os.getenv('MYKET_PACKAGE_NAME', config('MYKET_PACKAGE_NAME', default='com.qurantafakor.app')).strip()
 def _resolve_frontend_base_url() -> str:
     env_url = (os.getenv('FRONTEND_BASE_URL') or config('FRONTEND_BASE_URL', default='')).strip().rstrip('/')
     if env_url:
