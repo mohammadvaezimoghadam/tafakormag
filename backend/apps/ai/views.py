@@ -1,8 +1,26 @@
+import json
+
 from django.http import StreamingHttpResponse
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+
+class ServerSentEventRenderer(BaseRenderer):
+    """Allows DRF content negotiation to accept `Accept: text/event-stream`."""
+
+    media_type = "text/event-stream"
+    format = "txt"
+    charset = "utf-8"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        if data is None:
+            return b""
+        if isinstance(data, (dict, list)):
+            return json.dumps(data, ensure_ascii=False).encode(self.charset)
+        return data
 
 from .serializers import (
     GatewayEnrichQuranRequestSerializer,
@@ -33,6 +51,7 @@ class EditorAIStatusView(APIView):
 class EditorAIRefineView(APIView):
     """POST /api/ai/editor/refine/ - Authenticated proxy for AI text refinement & SSE."""
     permission_classes = [IsAuthenticated]
+    renderer_classes = [JSONRenderer, ServerSentEventRenderer]
 
     def post(self, request):
         serializer = GatewayRefineRequestSerializer(data=request.data)

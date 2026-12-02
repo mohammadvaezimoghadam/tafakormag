@@ -271,6 +271,7 @@ class EditorAIGatewayTests(APITestCase):
             "/api/ai/editor/refine/",
             {"action": "proofread", "text": "سلام", "stream": True},
             format="json",
+            HTTP_ACCEPT="text/event-stream",
         )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(resp["Content-Type"].startswith("text/event-stream"))

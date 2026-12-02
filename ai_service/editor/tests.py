@@ -104,6 +104,7 @@ class EditorEndpointsTests(TestCase):
             "/v1/editor/refine/",
             {"action": "proofread", "text": "سلام دنیا", "stream": True},
             format="json",
+            HTTP_ACCEPT="text/event-stream",
             **self.headers,
         )
         self.assertEqual(resp.status_code, 200)

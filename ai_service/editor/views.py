@@ -1,7 +1,25 @@
+import json
+
 from django.http import StreamingHttpResponse
 from rest_framework import status
+from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+
+class ServerSentEventRenderer(BaseRenderer):
+    """Allows DRF content negotiation to accept `Accept: text/event-stream`."""
+
+    media_type = "text/event-stream"
+    format = "txt"
+    charset = "utf-8"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        if data is None:
+            return b""
+        if isinstance(data, (dict, list)):
+            return json.dumps(data, ensure_ascii=False).encode(self.charset)
+        return data
 
 from editor.serializers import (
     EditorRefineRequestSerializer,
@@ -17,6 +35,8 @@ class EditorRefineView(APIView):
     Supports proofread, tone shift, continue writing, post polishing, and summarization.
     Returns SSE stream when stream=True, or JSON response otherwise.
     """
+
+    renderer_classes = [JSONRenderer, ServerSentEventRenderer]
 
     def post(self, request):
         serializer = EditorRefineRequestSerializer(data=request.data)
