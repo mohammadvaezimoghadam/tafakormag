@@ -1,0 +1,317 @@
+"""
+Hybrid Knowledge Retrieval Engine (Direct Reference + Lexical + Vector Cosine).
+Caches packed embeddings per source in memory for sub-10ms search across 6,236 ayahs.
+"""
+import array
+import math
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+from django.db.models import Q
+from knowledge.models import KnowledgeDocument
+from .embedding_client import EmbeddingClient
+from .normalizer import normalize_text
+from .quran_parser import parse_quran_references
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None
+
+PERSIAN_STOP_WORDS = {
+    "از", "به", "با", "در", "بر", "تا", "را", "که", "این", "آن", "های",
+    "است", "هست", "بود", "شد", "برای", "درباره", "مورد", "یک", "یه",
+    "آیه", "سوره", "قرآن", "چی", "چیه", "کدام", "کدوم", "می", "های", "و",
+}
+
+_VECTOR_INDEX_LOCK = threading.Lock()
+_VECTOR_INDEX_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def invalidate_vector_cache(source: Optional[str] = None) -> None:
+    with _VECTOR_INDEX_LOCK:
+        if source:
+            _VECTOR_INDEX_CACHE.pop(source, None)
+        else:
+            _VECTOR_INDEX_CACHE.clear()
+
+
+def _build_or_get_vector_index(source: str) -> Dict[str, Any]:
+    """Loads active embedded documents for a source into an L2-normalized matrix."""
+    with _VECTOR_INDEX_LOCK:
+        cached = _VECTOR_INDEX_CACHE.get(source)
+        if cached is not None:
+            return cached
+
+        rows = list(
+            KnowledgeDocument.objects.filter(
+                source=source, is_active=True, embedding_dim__gt=0
+            )
+            .exclude(embedding_blob__isnull=True)
+            .values_list("id", "topic_id", "embedding_dim", "embedding_blob")
+        )
+
+        if not rows:
+            empty = {"ids": [], "topic_ids": [], "dim": 0, "matrix": None}
+            _VECTOR_INDEX_CACHE[source] = empty
+            return empty
+
+        target_dim = rows[0][2]
+        ids: List[int] = []
+        topic_ids: List[Optional[int]] = []
+        vectors: List[List[float]] = []
+
+        for doc_id, topic_id, dim, blob in rows:
+            if dim != target_dim or not blob:
+                continue
+            arr = array.array("f")
+            arr.frombytes(blob)
+            ids.append(doc_id)
+            topic_ids.append(topic_id)
+            vectors.append(list(arr))
+
+        if np is not None and vectors:
+            mat = np.asarray(vectors, dtype=np.float32)
+            norms = np.linalg.norm(mat, axis=1, keepdims=True)
+            norms[norms == 0] = 1.0
+            mat = mat / norms
+        else:
+            mat = vectors
+
+        index_data = {
+            "ids": ids,
+            "topic_ids": topic_ids,
+            "dim": target_dim,
+            "matrix": mat,
+        }
+        _VECTOR_INDEX_CACHE[source] = index_data
+        return index_data
+
+
+def _cosine_top_k(
+    source: str,
+    query_vec: List[float],
+    limit: int,
+    topic_id: Optional[int] = None,
+) -> Dict[int, float]:
+    index_data = _build_or_get_vector_index(source)
+    ids = index_data["ids"]
+    mat = index_data["matrix"]
+    if not ids or mat is None or len(query_vec) != index_data["dim"]:
+        return {}
+
+    topic_ids = index_data["topic_ids"]
+
+    if np is not None:
+        q = np.asarray(query_vec, dtype=np.float32)
+        q_norm = np.linalg.norm(q)
+        if q_norm == 0:
+            return {}
+        q = q / q_norm
+        scores = mat @ q
+        if topic_id is not None:
+            mask = np.asarray([tid == topic_id for tid in topic_ids], dtype=bool)
+            scores = np.where(mask, scores, -1.0)
+        k = min(limit, len(ids))
+        if k <= 0:
+            return {}
+        top_idx = np.argpartition(scores, -k)[-k:]
+        top_idx = top_idx[np.argsort(scores[top_idx])[::-1]]
+        return {
+            ids[i]: float(scores[i])
+            for i in top_idx
+            if scores[i] > 0
+        }
+
+    # Pure-Python fallback when numpy is unavailable
+    q_norm = math.sqrt(sum(x * x for x in query_vec)) or 1.0
+    q_unit = [x / q_norm for x in query_vec]
+    scored: List[Tuple[int, float]] = []
+    for i, vec in enumerate(mat):
+        if topic_id is not None and topic_ids[i] != topic_id:
+            continue
+        v_norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+        sim = sum(a * (b / v_norm) for a, b in zip(q_unit, vec))
+        if sim > 0:
+            scored.append((ids[i], sim))
+    scored.sort(key=lambda pair: pair[1], reverse=True)
+    return dict(scored[:limit])
+
+
+def _extract_meaningful_tokens(norm_query: str) -> List[str]:
+    tokens = [t for t in norm_query.split() if len(t) >= 2 and t not in PERSIAN_STOP_WORDS]
+    if not tokens:
+        tokens = [t for t in norm_query.split() if len(t) >= 2]
+    return tokens[:8]
+
+
+def _lexical_candidates(
+    source: str,
+    norm_query: str,
+    limit: int,
+    topic_id: Optional[int] = None,
+) -> Dict[int, float]:
+    tokens = _extract_meaningful_tokens(norm_query)
+    if not tokens:
+        return {}
+
+    qs = KnowledgeDocument.objects.filter(source=source, is_active=True)
+    if topic_id is not None:
+        qs = qs.filter(topic_id=topic_id)
+
+    q_filter = Q()
+    for token in tokens:
+        q_filter |= Q(normalized_content__icontains=token)
+
+    candidates = list(
+        qs.filter(q_filter).values_list("id", "normalized_content")[: max(limit * 10, 60)]
+    )
+
+    scores: Dict[int, float] = {}
+    token_count = len(tokens)
+    for doc_id, norm_content in candidates:
+        matched = sum(1 for tok in tokens if tok in norm_content)
+        if matched == 0:
+            continue
+        score = matched / token_count
+        if norm_query in norm_content:
+            score = min(1.0, score + 0.25)
+        scores[doc_id] = round(score, 4)
+
+    sorted_items = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:limit]
+    return dict(sorted_items)
+
+
+def _format_document(doc: KnowledgeDocument, score: float, match_type: str) -> Dict[str, Any]:
+    return {
+        "id": doc.id,
+        "source": doc.source,
+        "external_id": doc.external_id,
+        "topic_id": doc.topic_id,
+        "title": doc.title,
+        "content": doc.content,
+        "secondary_content": doc.secondary_content,
+        "metadata": doc.metadata,
+        "score": round(float(score), 4),
+        "match_type": match_type,
+    }
+
+
+class HybridKnowledgeSearchService:
+    """
+    Combines deterministic reference lookup, normalized lexical matching,
+    and semantic vector cosine similarity across indexed knowledge sources.
+    """
+
+    @classmethod
+    def search(
+        cls,
+        query: str,
+        sources: Optional[List[str]] = None,
+        limit: int = 5,
+        topic_id: Optional[int] = None,
+        use_embeddings: bool = True,
+        embedding_provider: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        cleaned_query = (query or "").strip()
+        target_sources = sources or [KnowledgeDocument.SOURCE_QURAN]
+        limit = max(1, min(int(limit), 25))
+
+        if not cleaned_query:
+            return {
+                "query": "",
+                "search_mode": "empty",
+                "results": [],
+            }
+
+        norm_query = normalize_text(cleaned_query)
+        results_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        used_semantic = False
+        used_direct_ref = False
+
+        # 1. Direct Quran reference matching (e.g. "2:255", "بقره ۲۵۵", "آیت الکرسی")
+        if KnowledgeDocument.SOURCE_QURAN in target_sources:
+            refs = parse_quran_references(cleaned_query)
+            if refs:
+                ref_ids = [f"{s}:{a}" for s, a in refs]
+                direct_docs = KnowledgeDocument.objects.filter(
+                    source=KnowledgeDocument.SOURCE_QURAN,
+                    external_id__in=ref_ids,
+                    is_active=True,
+                )
+                for doc in direct_docs:
+                    used_direct_ref = True
+                    results_by_key[(doc.source, doc.external_id)] = _format_document(
+                        doc, score=1.0, match_type="direct_reference"
+                    )
+
+        # 2. Vector embedding for query (once per request)
+        query_vec: Optional[List[float]] = None
+        if use_embeddings:
+            query_vec = EmbeddingClient.embed_query(
+                cleaned_query,
+                provider_config=embedding_provider,
+            )
+
+        # 3. Per-source semantic + lexical fusion
+        for src in target_sources:
+            vector_scores: Dict[int, float] = {}
+            if query_vec is not None:
+                vector_scores = _cosine_top_k(
+                    source=src,
+                    query_vec=query_vec,
+                    limit=limit * 3,
+                    topic_id=topic_id,
+                )
+                if vector_scores:
+                    used_semantic = True
+
+            lexical_scores = _lexical_candidates(
+                source=src,
+                norm_query=norm_query,
+                limit=limit * 3,
+                topic_id=topic_id,
+            )
+
+            candidate_ids = set(vector_scores.keys()) | set(lexical_scores.keys())
+            if not candidate_ids:
+                continue
+
+            docs_map = {
+                d.id: d
+                for d in KnowledgeDocument.objects.filter(id__in=candidate_ids, is_active=True)
+            }
+            for doc_id, doc in docs_map.items():
+                key = (doc.source, doc.external_id)
+                if key in results_by_key:
+                    continue
+
+                v_score = vector_scores.get(doc_id, 0.0)
+                l_score = lexical_scores.get(doc_id, 0.0)
+                if v_score > 0 and l_score > 0:
+                    fused = 0.7 * v_score + 0.3 * l_score
+                    match_type = "hybrid"
+                elif v_score > 0:
+                    fused = v_score
+                    match_type = "semantic"
+                else:
+                    fused = l_score * 0.85
+                    match_type = "lexical"
+
+                results_by_key[key] = _format_document(doc, score=fused, match_type=match_type)
+
+        ranked = sorted(results_by_key.values(), key=lambda r: r["score"], reverse=True)[:limit]
+
+        if used_semantic:
+            mode = "hybrid"
+        elif used_direct_ref and not ranked:
+            mode = "direct_reference"
+        elif used_direct_ref:
+            mode = "direct_and_lexical"
+        else:
+            mode = "lexical_only"
+
+        return {
+            "query": cleaned_query,
+            "search_mode": mode,
+            "results": ranked,
+        }

@@ -312,6 +312,9 @@ LOGGING = {
 AI_API_KEY = os.getenv('AI_API_KEY', config('AI_API_KEY', default=''))
 AI_API_BASE_URL = os.getenv('AI_API_BASE_URL', config('AI_API_BASE_URL', default='https://openrouter.ai/api/v1'))
 AI_MODEL = os.getenv('AI_MODEL', config('AI_MODEL', default='openai/gpt-4o-mini'))
+AI_SERVICE_URL = os.getenv('AI_SERVICE_URL', config('AI_SERVICE_URL', default='')).rstrip('/')
+AI_SERVICE_API_KEY = os.getenv('AI_SERVICE_API_KEY', config('AI_SERVICE_API_KEY', default=''))
+AI_SERVICE_TIMEOUT = int(os.getenv('AI_SERVICE_TIMEOUT', config('AI_SERVICE_TIMEOUT', default='15')))
 
 # ==============================================================================
 # سامانه پچ و توزیع آنلاین فلاتر (OTA & Native Release Hub)
