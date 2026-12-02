@@ -44,6 +44,8 @@ services:
       - AI_API_KEY=${AI_API_KEY:-}
       - AI_API_BASE_URL=${AI_API_BASE_URL:-https://openrouter.ai/api/v1}
       - AI_MODEL=${AI_MODEL:-google/gemma-4-31b-it:free}
+      - AI_SERVICE_URL=${AI_SERVICE_URL:-http://ai_service:8010}
+      - AI_SERVICE_API_KEY=${AI_SERVICE_API_KEY:-}
       - FRONTEND_BASE_URL=${FRONTEND_BASE_URL:-https://tafakormag.ir}
     volumes:
       - ./backend:/app
@@ -155,8 +157,65 @@ services:
     networks:
       - tafakor_net
 
+  ai_db:
+    image: postgres:15
+    container_name: tafakor_ai_db
+    environment:
+      POSTGRES_DB: ${AI_SERVICE_DB_NAME:-tafakor_ai}
+      POSTGRES_USER: ${AI_SERVICE_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${AI_SERVICE_DB_PASSWORD:-admin}
+    volumes:
+      - ai_postgres_data:/var/lib/postgresql/data
+    networks:
+      - tafakor_net
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${AI_SERVICE_DB_USER:-postgres}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ai_service:
+    build:
+      context: .
+      dockerfile: ./ai_service/Dockerfile
+    image: tafakor-ai-service:latest
+    container_name: tafakor_ai_service
+    env_file:
+      - .env
+    environment:
+      - AI_SERVICE_DEBUG=${DEBUG:-False}
+      - AI_SERVICE_SECRET_KEY=${AI_SERVICE_SECRET_KEY:-dev-only-ai-service-secret-change-in-prod}
+      - AI_SERVICE_ALLOWED_HOSTS=*
+      - AI_SERVICE_API_KEY=${AI_SERVICE_API_KEY:-}
+      - AI_SERVICE_DB_NAME=${AI_SERVICE_DB_NAME:-tafakor_ai}
+      - AI_SERVICE_DB_USER=${AI_SERVICE_DB_USER:-postgres}
+      - AI_SERVICE_DB_PASSWORD=${AI_SERVICE_DB_PASSWORD:-admin}
+      - AI_SERVICE_DB_HOST=ai_db
+      - AI_SERVICE_DB_PORT=5432
+      - AI_API_KEY=${AI_API_KEY:-}
+      - AI_API_BASE_URL=${AI_API_BASE_URL:-https://openrouter.ai/api/v1}
+      - AI_MODEL=${AI_MODEL:-google/gemma-4-31b-it:free}
+      - AI_EMBEDDING_API_KEY=${AI_EMBEDDING_API_KEY:-}
+      - AI_EMBEDDING_API_BASE_URL=${AI_EMBEDDING_API_BASE_URL:-}
+      - AI_EMBEDDING_MODEL=${AI_EMBEDDING_MODEL:-openai/text-embedding-3-small}
+      - QURAN_DATA_DIR=/app/quran_data
+    volumes:
+      - ./ai_service:/app
+      - ./backend/plugins/quran/data:/app/quran_data:ro
+    depends_on:
+      ai_db:
+        condition: service_healthy
+    networks:
+      - tafakor_net
+    healthcheck:
+      test: [ "CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/v1/health/', timeout=3)\"" ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
 volumes:
   postgres_data:
+  ai_postgres_data:
   static_volume:
   media_volume:
   patches_volume:

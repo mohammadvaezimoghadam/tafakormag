@@ -5,7 +5,7 @@ import urllib.request
 import urllib.error
 from django.conf import settings
 from django.db.models import Q
-from apps.notes.models import Topic, Post, TopicFAQ, TopicChatSession, TopicChatMessage
+from apps.notes.models import AIProviderConfig, Topic, Post, TopicFAQ, TopicChatSession, TopicChatMessage
 
 logger = logging.getLogger(__name__)
 
@@ -123,15 +123,22 @@ class TopicRAGService:
         history = history or []
         context = cls.retrieve_topic_context(topic, query)
 
-        api_key = getattr(settings, "AI_API_KEY", os.getenv("AI_API_KEY", ""))
-        api_base = getattr(settings, "AI_API_BASE_URL", os.getenv("AI_API_BASE_URL", "https://openrouter.ai/api/v1")).rstrip("/")
-        model = getattr(settings, "AI_MODEL", os.getenv("AI_MODEL", "google/gemma-4-31b-it:free"))
+        # Build provider candidates: DB Admin providers first, then .env fallback
+        candidates = list(AIProviderConfig.get_active_runtime_configs(AIProviderConfig.PURPOSE_LLM))
+        env_key = getattr(settings, "AI_API_KEY", os.getenv("AI_API_KEY", ""))
+        if env_key:
+            candidates.append({
+                "api_key": env_key,
+                "base_url": getattr(settings, "AI_API_BASE_URL", os.getenv("AI_API_BASE_URL", "https://openrouter.ai/api/v1")).rstrip("/"),
+                "model": getattr(settings, "AI_MODEL", os.getenv("AI_MODEL", "google/gemma-4-31b-it:free")),
+                "fallback_models": [
+                    "nvidia/nemotron-3.5-lightning:free",
+                    "google/gemma-4-26b-a4b-it:free",
+                ],
+                "timeout": 15,
+            })
 
-        # تصحیح خودکار آدرس اندپوینت OpenRouter در صورتی که کاربر لینک مدل یا آدرس بدون نسخه را وارد کرده باشد
-        if "openrouter.ai" in api_base and not api_base.endswith("/api/v1"):
-            api_base = "https://openrouter.ai/api/v1"
-
-        if api_key:
+        if candidates:
             faq_text = "\n".join([f"سوال: {f.question}\nپاسخ: {f.answer}" for f in context["faqs"]])
             posts_text = "\n".join([f"نوشته #{p.id} ({p.created_at.strftime('%Y-%m-%d')}): {p.content}" for p in context["posts"]])
 
@@ -154,55 +161,54 @@ class TopicRAGService:
                     messages.append({"role": h["role"], "content": h["content"]})
             messages.append({"role": "user", "content": query})
 
-            payload = {
-                "messages": messages,
-                "temperature": 0.4,
-                "max_tokens": 800
-            }
+            for cfg in candidates:
+                api_key = cfg["api_key"]
+                api_base = (cfg.get("base_url") or "https://openrouter.ai/api/v1").rstrip("/")
+                model = cfg["model"]
+                if "openrouter.ai" in api_base and not api_base.endswith("/api/v1"):
+                    api_base = "https://openrouter.ai/api/v1"
 
-            # در صورتی که مدل اوپن‌روتر و از نوع رایگان باشد، مدل‌های جایگزین برای جلوگیری از Rate-Limit قرار داده می‌شود (حداکثر ۳ مدل)
-            if "openrouter.ai" in api_base:
-                if ":free" in model:
-                    payload["models"] = [
-                        model,
-                        "nvidia/nemotron-3.5-lightning:free",
-                        "google/gemma-4-26b-a4b-it:free"
-                    ][:3]
+                payload = {
+                    "messages": messages,
+                    "temperature": 0.4,
+                    "max_tokens": 800,
+                }
+                fallbacks = [m for m in cfg.get("fallback_models", []) if m and m != model]
+                if "openrouter.ai" in api_base and (fallbacks or ":free" in model):
+                    payload["models"] = [model, *fallbacks][:3]
                 else:
                     payload["model"] = model
-            else:
-                payload["model"] = model
 
-            endpoint_url = api_base if api_base.endswith("/chat/completions") else f"{api_base}/chat/completions"
-            req = urllib.request.Request(
-                endpoint_url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {api_key}",
-                    "User-Agent": "Tafakor-AI/1.0",
-                    "HTTP-Referer": "https://tafakor.ir",
-                    "X-Title": "Tafakor Topic Assistant",
-                },
-                method="POST"
-            )
+                endpoint_url = api_base if api_base.endswith("/chat/completions") else f"{api_base}/chat/completions"
+                req = urllib.request.Request(
+                    endpoint_url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {api_key}",
+                        "User-Agent": "Tafakor-AI/1.0",
+                        "HTTP-Referer": "https://tafakor.ir",
+                        "X-Title": "Tafakor Topic Assistant",
+                    },
+                    method="POST",
+                )
 
-            try:
-                with urllib.request.urlopen(req, timeout=15) as response:
-                    res_body = json.loads(response.read().decode("utf-8"))
-                    answer = res_body["choices"][0]["message"]["content"].strip()
-                    return {
-                        "answer": answer,
-                        "sources": context["sources"]
-                    }
-            except urllib.error.HTTPError as e:
                 try:
-                    err_msg = e.read().decode("utf-8")
-                except Exception:
-                    err_msg = str(e)
-                logger.warning(f"LLM API HTTPError {e.code}: {err_msg}. Falling back to local synthesizer.")
-            except Exception as e:
-                logger.warning(f"LLM API call failed: {e}. Falling back to local synthesizer.")
+                    with urllib.request.urlopen(req, timeout=int(cfg.get("timeout") or 15)) as response:
+                        res_body = json.loads(response.read().decode("utf-8"))
+                        answer = res_body["choices"][0]["message"]["content"].strip()
+                        return {
+                            "answer": answer,
+                            "sources": context["sources"],
+                        }
+                except urllib.error.HTTPError as e:
+                    try:
+                        err_msg = e.read().decode("utf-8")
+                    except Exception:
+                        err_msg = str(e)
+                    logger.warning(f"LLM API HTTPError {e.code}: {err_msg}. Trying next provider or fallback.")
+                except Exception as e:
+                    logger.warning(f"LLM API call failed: {e}. Trying next provider or fallback.")
 
         # Local synthesizer fallback
         answer = cls._local_fallback_answer(topic, query, context)

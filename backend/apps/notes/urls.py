@@ -4,6 +4,12 @@ from .views import (
     PostViewSet, TopicViewSet, ImportTaskViewSet, TopicFAQViewSet,
     PostEditProposalViewSet, PostEditHistoryViewSet
 )
+from .editor_ai_views import (
+    EditorAIStatusView,
+    EditorAIRefineView,
+    EditorAIQuranSuggestView,
+    EditorAIEnrichQuranView,
+)
 
 router = DefaultRouter()
 router.register(r'topics', TopicViewSet, basename='topic')
@@ -14,5 +20,9 @@ router.register(r'editorial/history', PostEditHistoryViewSet, basename='editoria
 router.register(r'', PostViewSet, basename='post')
 
 urlpatterns = [
+    path('editor-ai/status/', EditorAIStatusView.as_view(), name='editor-ai-status'),
+    path('editor-ai/refine/', EditorAIRefineView.as_view(), name='editor-ai-refine'),
+    path('editor-ai/quran-suggest/', EditorAIQuranSuggestView.as_view(), name='editor-ai-quran-suggest'),
+    path('editor-ai/enrich-with-quran/', EditorAIEnrichQuranView.as_view(), name='editor-ai-enrich-quran'),
     path('', include(router.urls)),
 ]
