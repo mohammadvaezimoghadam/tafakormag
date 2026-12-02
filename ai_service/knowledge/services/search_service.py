@@ -178,8 +178,8 @@ def _lexical_candidates(
         for doc_id, norm_content in qs.filter(and_filter).values_list("id", "normalized_content")[: max(limit * 5, 50)]:
             candidate_rows[doc_id] = norm_content
 
-    # 2. Backfill per token so common tokens cannot crowd out rarer words
-    per_token_cap = max(limit * 4, 40)
+    # 2. Backfill per token so common tokens cannot crowd out rarer words or late-index ayahs
+    per_token_cap = max(limit * 50, 400)
     for token in tokens:
         sub_qs = qs.filter(normalized_content__regex=token_patterns[token])
         if candidate_rows:
@@ -276,13 +276,15 @@ class HybridKnowledgeSearchService:
             )
 
         # 3. Per-source semantic + lexical fusion
+        vector_pool_limit = max(limit * 15, 50)
+        lexical_pool_limit = max(limit * 10, 30)
         for src in target_sources:
             vector_scores: Dict[int, float] = {}
             if query_vec is not None:
                 vector_scores = _cosine_top_k(
                     source=src,
                     query_vec=query_vec,
-                    limit=limit * 3,
+                    limit=vector_pool_limit,
                     topic_id=topic_id,
                 )
                 if vector_scores:
@@ -291,7 +293,7 @@ class HybridKnowledgeSearchService:
             lexical_scores = _lexical_candidates(
                 source=src,
                 norm_query=norm_query,
-                limit=limit * 3,
+                limit=lexical_pool_limit,
                 topic_id=topic_id,
             )
 
