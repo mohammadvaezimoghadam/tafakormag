@@ -346,3 +346,114 @@ class SubscriptionSystemTests(APITestCase):
             format='json',
         )
         self.assertEqual(res_bad_store.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch('apps.subscriptions.services.BazaarVerificationService.verify_subscription')
+    def test_bazaar_sequential_plans_stack_days(self, mock_verify):
+        """تست خرید پشت‌سرهم کافه‌بازار: خرید ۱ ماهه پس از ۳ ماهه نباید اعتبار را به ۳۰ روز کاهش دهد"""
+        now_ms = int(timezone.now().timestamp() * 1000)
+        day_ms = 86400 * 1000
+
+        mock_verify.return_value = (
+            True,
+            {
+                'kind': 'androidpublisher#subscriptionPurchase',
+                'initiationTimestampMsec': now_ms,
+                'validUntilTimestampMsec': now_ms + 90 * day_ms,
+                'autoRenewing': True,
+            },
+            None,
+        )
+        self.client.force_authenticate(user=self.user)
+        res1 = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_3m', 'purchase_token': 'baz_tok_3m_1'},
+            format='json',
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(res1.json()['subscription']['remaining_days'], 89)
+
+        # کاربر بلافاصله پلن ۱ ماهه می‌خرد؛ بازار فقط ۳۰ روز بازه جدید برمی‌گرداند ولی مجموع باید حدود ۱۲۰ روز شود
+        mock_verify.return_value = (
+            True,
+            {
+                'kind': 'androidpublisher#subscriptionPurchase',
+                'initiationTimestampMsec': now_ms,
+                'validUntilTimestampMsec': now_ms + 30 * day_ms,
+                'autoRenewing': True,
+            },
+            None,
+        )
+        res2 = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'baz_tok_1m_2'},
+            format='json',
+        )
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(res2.json()['subscription']['remaining_days'], 119)
+
+    @patch('apps.subscriptions.services.BazaarVerificationService.verify_subscription')
+    def test_bazaar_same_token_renewal_and_cross_user_guard(self, mock_verify):
+        """تست تمدید روی همان توکن بازار + جلوگیری از کپی رایگان توسط کاربر دیگر ولی پذیرش پرداخت جدید"""
+        now_ms = int(timezone.now().timestamp() * 1000)
+        day_ms = 86400 * 1000
+        first_valid = now_ms + 30 * day_ms
+        renewed_valid = now_ms + 60 * day_ms
+
+        mock_verify.return_value = (
+            True,
+            {
+                'kind': 'androidpublisher#subscriptionPurchase',
+                'initiationTimestampMsec': now_ms,
+                'validUntilTimestampMsec': first_valid,
+                'autoRenewing': True,
+                'linkedSubscriptionToken': 'shared_baz_tok',
+            },
+            None,
+        )
+        self.client.force_authenticate(user=self.user)
+        res1 = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'shared_baz_tok'},
+            format='json',
+        )
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        exp1 = res1.json()['subscription']['expires_at']
+
+        # تکرار بدون تغییر validUntil توسط همان کاربر: بدون اضافه کردن روز تکراری
+        res_same_retry = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'shared_baz_tok'},
+            format='json',
+        )
+        self.assertEqual(res_same_retry.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_same_retry.json()['subscription']['expires_at'], exp1)
+
+        # کاربر دوم با همان توکن و بدون پرداخت جدید باید مسدود شود
+        self.client.force_authenticate(user=self.user2)
+        res_theft = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'shared_baz_tok'},
+            format='json',
+        )
+        self.assertEqual(res_theft.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(has_active_subscription(self.user2, 'quran'))
+
+        # اگر کاربر دوم واقعاً پرداخت جدید انجام دهد و بازار validUntil را ۳۰ روز جلوتر ببرد، فقط همان ۳۰ روز جدید ثبت می‌شود
+        mock_verify.return_value = (
+            True,
+            {
+                'kind': 'androidpublisher#subscriptionPurchase',
+                'initiationTimestampMsec': now_ms,
+                'validUntilTimestampMsec': renewed_valid,
+                'autoRenewing': True,
+                'linkedSubscriptionToken': 'shared_baz_tok',
+            },
+            None,
+        )
+        res_real_renew = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_1m', 'purchase_token': 'shared_baz_tok'},
+            format='json',
+        )
+        self.assertEqual(res_real_renew.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_real_renew.json()['subscription']['remaining_days'], 30)
