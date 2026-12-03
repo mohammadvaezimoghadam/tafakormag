@@ -418,23 +418,38 @@ class EditorAIGatewayService:
     ) -> Dict[str, Any]:
         cls.ensure_access_and_quota(user, "review")
         topic_ctx = cls._get_topic_context(topic_id)
-        payload: Dict[str, Any] = {
-            "text": text,
-            "selected_text": selected_text,
-            "topic_title": topic_ctx["topic_title"],
-            "topic_description": topic_ctx["topic_description"],
-            "check_citations": check_citations,
-            "limit": limit,
-            "use_embeddings": True,
-        }
         llm_providers = cls.get_llm_provider_configs()
-        emb_providers = cls.get_embedding_provider_configs()
-        if llm_providers:
-            payload["llm_providers"] = llm_providers
-        if emb_providers:
-            payload["embedding_provider"] = emb_providers[0]
+        provider_sig = "|".join(f"{p['base_url']}:{p['model']}" for p in llm_providers)
+        raw_key = (
+            f"{text}|{selected_text}|{topic_id or 0}|{check_citations}|{limit}|{provider_sig}"
+        ).encode("utf-8")
+        cache_key = f"editor_ai:review:{hashlib.sha256(raw_key).hexdigest()}"
+        result = cache.get(cache_key)
 
-        result = cls._post_json("/v1/editor/review/", payload, timeout=48)
+        if result is None:
+            payload: Dict[str, Any] = {
+                "text": text,
+                "selected_text": selected_text,
+                "topic_title": topic_ctx["topic_title"],
+                "topic_description": topic_ctx["topic_description"],
+                "check_citations": check_citations,
+                "limit": limit,
+                # Keep review fast & preserve RPM quota: citation lookup uses sub-15ms
+                # direct reference + normalized lexical matching (semantic stays on quran-suggest/enrich).
+                "use_embeddings": False,
+            }
+            if llm_providers:
+                payload["llm_providers"] = llm_providers
+
+            result = cls._post_json("/v1/editor/review/", payload, timeout=48)
+            cache.set(cache_key, result, timeout=90)
+        else:
+            result = {
+                **result,
+                "items": [dict(item) for item in result.get("items", [])],
+                "related_ayahs": [dict(a) for a in result.get("related_ayahs", [])],
+            }
+
         cls._hydrate_quran_translations(
             result.get("related_ayahs", []),
             translation_edition_id=translation_edition_id,
