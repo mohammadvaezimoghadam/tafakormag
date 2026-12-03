@@ -74,7 +74,7 @@ class EditorRefineView(APIView):
             )
             return Response(result, status=status.HTTP_200_OK)
         except EditorServiceError as exc:
-            return Response({"detail": exc.message}, status=exc.status_code)
+            return Response({"detail": exc.message, "code": exc.code}, status=exc.status_code)
 
 
 class QuranSuggestView(APIView):
@@ -120,7 +120,7 @@ class EnrichWithQuranView(APIView):
             )
             return Response(result, status=status.HTTP_200_OK)
         except EditorServiceError as exc:
-            return Response({"detail": exc.message}, status=exc.status_code)
+            return Response({"detail": exc.message, "code": exc.code}, status=exc.status_code)
 
 
 class EditorReviewView(APIView):
@@ -148,4 +148,4 @@ class EditorReviewView(APIView):
             )
             return Response(result, status=status.HTTP_200_OK)
         except EditorServiceError as exc:
-            return Response({"detail": exc.message}, status=exc.status_code)
+            return Response({"detail": exc.message, "code": exc.code}, status=exc.status_code)

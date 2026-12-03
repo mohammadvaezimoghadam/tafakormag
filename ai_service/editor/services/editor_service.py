@@ -22,10 +22,11 @@ logger = logging.getLogger(__name__)
 
 
 class EditorServiceError(Exception):
-    def __init__(self, message: str, status_code: int = 503):
+    def __init__(self, message: str, status_code: int = 503, code: str = "editor_service_error"):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        self.code = code
 
 
 def _format_quran_hit(hit: Dict[str, Any], reason: str = "") -> Dict[str, Any]:
@@ -88,7 +89,11 @@ class EditorAIService:
                 provider_configs=llm_providers,
             )
         except LLMClientError as exc:
-            raise EditorServiceError(str(exc), status_code=503) from exc
+            raise EditorServiceError(
+                exc.message,
+                status_code=exc.status_code,
+                code=exc.code,
+            ) from exc
 
         return {
             "action": action,
@@ -134,7 +139,18 @@ class EditorAIService:
 
             yield f"data: {json.dumps({'done': True, 'result': ''.join(chunks).strip()}, ensure_ascii=False)}\n\n"
         except LLMClientError as exc:
-            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+            yield (
+                "data: "
+                + json.dumps(
+                    {
+                        "error": exc.message,
+                        "code": exc.code,
+                        "status_code": exc.status_code,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n\n"
+            )
 
     @classmethod
     def suggest_quran(
@@ -278,7 +294,7 @@ class EditorAIService:
         topic_title: str = "",
         topic_description: str = "",
         check_citations: bool = True,
-        limit: int = 6,
+        limit: int = 8,
         use_embeddings: bool = True,
         llm_providers: Optional[List[Dict[str, Any]]] = None,
         embedding_provider: Optional[Dict[str, Any]] = None,
@@ -327,7 +343,11 @@ class EditorAIService:
                 provider_configs=llm_providers,
             )
         except LLMClientError as exc:
-            raise EditorServiceError(str(exc), status_code=503) from exc
+            raise EditorServiceError(
+                exc.message,
+                status_code=exc.status_code,
+                code=exc.code,
+            ) from exc
 
         parsed = cls._parse_review_payload(raw_output)
         scope_base_offset = full_text.find(clean_selected) if clean_selected else 0

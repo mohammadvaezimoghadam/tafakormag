@@ -267,9 +267,9 @@ class HybridKnowledgeSearchService:
                         doc, score=1.0, match_type="direct_reference"
                     )
 
-        # 2. Vector embedding for query (once per request)
+        # 2. Vector embedding for query (only if at least one target source actually has stored vectors)
         query_vec: Optional[List[float]] = None
-        if use_embeddings:
+        if use_embeddings and any(_build_or_get_vector_index(s)["dim"] > 0 for s in target_sources):
             query_vec = EmbeddingClient.embed_query(
                 cleaned_query,
                 provider_config=embedding_provider,

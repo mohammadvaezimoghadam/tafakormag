@@ -120,12 +120,12 @@ REST_FRAMEWORK = {
 # ==============================================================================
 AI_SERVICE_API_KEY = os.getenv("AI_SERVICE_API_KEY", config("AI_SERVICE_API_KEY", default=""))
 
-# LLM (for Phase 2 editor refinement / completion)
+# LLM (for Phase 2 editor refinement / completion; runtime DB providers come from backend AIProviderConfig)
 AI_API_KEY = os.getenv("AI_API_KEY", config("AI_API_KEY", default=""))
 AI_API_BASE_URL = os.getenv(
-    "AI_API_BASE_URL", config("AI_API_BASE_URL", default="https://openrouter.ai/api/v1")
+    "AI_API_BASE_URL", config("AI_API_BASE_URL", default="https://api.avalai.ir/v1")
 ).rstrip("/")
-AI_MODEL = os.getenv("AI_MODEL", config("AI_MODEL", default="google/gemma-4-31b-it:free"))
+AI_MODEL = os.getenv("AI_MODEL", config("AI_MODEL", default="gpt-4o-mini"))
 
 # Embedding Provider (OpenAI-compatible /embeddings endpoint)
 AI_EMBEDDING_API_KEY = os.getenv(
@@ -135,7 +135,7 @@ AI_EMBEDDING_API_BASE_URL = os.getenv(
     "AI_EMBEDDING_API_BASE_URL", config("AI_EMBEDDING_API_BASE_URL", default=AI_API_BASE_URL)
 ).rstrip("/")
 AI_EMBEDDING_MODEL = os.getenv(
-    "AI_EMBEDDING_MODEL", config("AI_EMBEDDING_MODEL", default="openai/text-embedding-3-small")
+    "AI_EMBEDDING_MODEL", config("AI_EMBEDDING_MODEL", default="text-embedding-3-small")
 )
 AI_EMBEDDING_TIMEOUT = int(
     os.getenv("AI_EMBEDDING_TIMEOUT", config("AI_EMBEDDING_TIMEOUT", default="20"))

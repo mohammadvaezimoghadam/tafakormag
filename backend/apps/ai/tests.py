@@ -402,3 +402,40 @@ class EditorAIGatewayTests(APITestCase):
         self.assertEqual(data["items"][0]["replacement"], "می‌خواهم")
         self.assertIn("انصاریان", data["related_ayahs"][0]["translation_text"])
         self.assertEqual(data["quota"]["used_today"], 1)
+
+    @patch("apps.ai.services.requests.post")
+    def test_stream_refine_error_event_does_not_charge_daily_quota(self, mock_post):
+        mock_stream_resp = MagicMock(status_code=200)
+        mock_stream_resp.raise_for_status.return_value = None
+        mock_stream_resp.iter_content.return_value = [
+            b'data: {"error": "\xd8\xaa\xd8\xb1\xd8\xa7\xd9\x81\xdb\x8c\xda\xa9 \xd8\xa8\xd8\xa7\xd9\x84\xd8\xa7\xd8\xb3\xd8\xaa", "code": "rate_limited", "status_code": 429}\n\n'
+        ]
+        mock_post.return_value = mock_stream_resp
+
+        self.client.force_authenticate(user=self.user)
+        resp = self.client.post(
+            "/api/ai/editor/refine/",
+            {"action": "proofread", "text": "متن تست", "stream": True},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        _ = b"".join(resp.streaming_content)
+        self.assertEqual(EditorAIDailyUsage.objects.filter(user=self.user).count(), 0)
+
+    @patch("apps.ai.services.requests.post")
+    def test_upstream_429_preserves_rate_limited_code_and_status(self, mock_post):
+        mock_resp = MagicMock(status_code=429)
+        mock_resp.json.return_value = {
+            "detail": "ترافیک درخواست‌های سرویس هوش مصنوعی موقتاً بالاست.",
+            "code": "rate_limited",
+        }
+        mock_post.return_value = mock_resp
+
+        self.client.force_authenticate(user=self.user)
+        resp = self.client.post(
+            "/api/ai/editor/review/",
+            {"text": "متن تست برای بررسی"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(resp.json()["code"], "rate_limited")
