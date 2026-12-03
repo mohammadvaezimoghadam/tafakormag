@@ -7,6 +7,7 @@ from .views import (
 from apps.ai.views import (
     EditorAIStatusView,
     EditorAIRefineView,
+    EditorAIReviewView,
     EditorAIQuranSuggestView,
     EditorAIEnrichQuranView,
 )
@@ -22,6 +23,7 @@ router.register(r'', PostViewSet, basename='post')
 urlpatterns = [
     path('editor-ai/status/', EditorAIStatusView.as_view(), name='editor-ai-status'),
     path('editor-ai/refine/', EditorAIRefineView.as_view(), name='editor-ai-refine'),
+    path('editor-ai/review/', EditorAIReviewView.as_view(), name='editor-ai-review'),
     path('editor-ai/quran-suggest/', EditorAIQuranSuggestView.as_view(), name='editor-ai-quran-suggest'),
     path('editor-ai/enrich-with-quran/', EditorAIEnrichQuranView.as_view(), name='editor-ai-enrich-quran'),
     path('', include(router.urls)),

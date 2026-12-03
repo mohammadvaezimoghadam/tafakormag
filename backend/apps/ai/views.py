@@ -26,6 +26,7 @@ from .serializers import (
     GatewayEnrichQuranRequestSerializer,
     GatewayQuranSuggestRequestSerializer,
     GatewayRefineRequestSerializer,
+    GatewayReviewRequestSerializer,
 )
 from .services import EditorAIGatewayError, EditorAIGatewayService
 
@@ -66,6 +67,7 @@ class EditorAIRefineView(APIView):
                     text=data["text"],
                     tone=data.get("tone"),
                     topic_id=data.get("topic_id"),
+                    selected_text=data.get("selected_text", ""),
                 )
                 response = StreamingHttpResponse(
                     stream_gen, content_type="text/event-stream; charset=utf-8"
@@ -80,6 +82,7 @@ class EditorAIRefineView(APIView):
                 text=data["text"],
                 tone=data.get("tone"),
                 topic_id=data.get("topic_id"),
+                selected_text=data.get("selected_text", ""),
             )
             return Response(result, status=status.HTTP_200_OK)
         except EditorAIGatewayError as exc:
@@ -122,6 +125,30 @@ class EditorAIEnrichQuranView(APIView):
                 text=data["text"],
                 limit=data["limit"],
                 explain=data["explain"],
+                translation_edition_id=data.get("translation_edition_id") or None,
+            )
+            return Response(result, status=status.HTTP_200_OK)
+        except EditorAIGatewayError as exc:
+            return _gateway_error_response(exc)
+
+
+class EditorAIReviewView(APIView):
+    """POST /api/ai/editor/review/ - Structured M1-style review items & Quran citations."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = GatewayReviewRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            result = EditorAIGatewayService.review(
+                user=request.user,
+                text=data["text"],
+                selected_text=data.get("selected_text", ""),
+                topic_id=data.get("topic_id"),
+                check_citations=data["check_citations"],
+                limit=data["limit"],
                 translation_edition_id=data.get("translation_edition_id") or None,
             )
             return Response(result, status=status.HTTP_200_OK)

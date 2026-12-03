@@ -25,6 +25,7 @@ ALL_EDITOR_ACTIONS = [
     "continue",
     "polish_post",
     "summarize",
+    "review",
     "quran_suggest",
     "enrich_with_quran",
 ]
@@ -238,6 +239,7 @@ class EditorAIGatewayService:
         text: str,
         tone: Optional[str] = None,
         topic_id: Optional[int] = None,
+        selected_text: str = "",
     ) -> Dict[str, Any]:
         cls.ensure_access_and_quota(user, action)
         topic_ctx = cls._get_topic_context(topic_id)
@@ -248,6 +250,7 @@ class EditorAIGatewayService:
             "tone": tone,
             "topic_title": topic_ctx["topic_title"],
             "topic_description": topic_ctx["topic_description"],
+            "selected_text": selected_text,
             "stream": False,
         }
         if llm_providers:
@@ -265,6 +268,7 @@ class EditorAIGatewayService:
         text: str,
         tone: Optional[str] = None,
         topic_id: Optional[int] = None,
+        selected_text: str = "",
     ) -> Iterator[bytes]:
         cls.ensure_access_and_quota(user, action)
         base_url = cls._get_service_base_url()
@@ -276,6 +280,7 @@ class EditorAIGatewayService:
             "tone": tone,
             "topic_title": topic_ctx["topic_title"],
             "topic_description": topic_ctx["topic_description"],
+            "selected_text": selected_text,
             "stream": True,
         }
         if llm_providers:
@@ -384,6 +389,44 @@ class EditorAIGatewayService:
         )
         cls._hydrate_quran_translations(
             result.get("suggestions", []),
+            translation_edition_id=translation_edition_id,
+        )
+        cls.record_usage(user)
+        result["quota"] = cls.get_user_access_status(user)
+        return result
+
+    @classmethod
+    def review(
+        cls,
+        user,
+        text: str,
+        selected_text: str = "",
+        topic_id: Optional[int] = None,
+        check_citations: bool = True,
+        limit: int = 6,
+        translation_edition_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        cls.ensure_access_and_quota(user, "review")
+        topic_ctx = cls._get_topic_context(topic_id)
+        payload: Dict[str, Any] = {
+            "text": text,
+            "selected_text": selected_text,
+            "topic_title": topic_ctx["topic_title"],
+            "topic_description": topic_ctx["topic_description"],
+            "check_citations": check_citations,
+            "limit": limit,
+            "use_embeddings": True,
+        }
+        llm_providers = cls.get_llm_provider_configs()
+        emb_providers = cls.get_embedding_provider_configs()
+        if llm_providers:
+            payload["llm_providers"] = llm_providers
+        if emb_providers:
+            payload["embedding_provider"] = emb_providers[0]
+
+        result = cls._post_json("/v1/editor/review/", payload, timeout=35)
+        cls._hydrate_quran_translations(
+            result.get("related_ayahs", []),
             translation_edition_id=translation_edition_id,
         )
         cls.record_usage(user)

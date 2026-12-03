@@ -14,8 +14,21 @@ class EditorRefineRequestSerializer(serializers.Serializer):
     )
     topic_title = serializers.CharField(required=False, allow_blank=True, max_length=255, default="")
     topic_description = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
+    selected_text = serializers.CharField(required=False, allow_blank=True, max_length=4000, default="")
     stream = serializers.BooleanField(required=False, default=False)
     llm_providers = RuntimeProviderConfigSerializer(many=True, required=False, default=list)
+
+
+class EditorReviewRequestSerializer(serializers.Serializer):
+    text = serializers.CharField(required=True, allow_blank=False, max_length=12000)
+    selected_text = serializers.CharField(required=False, allow_blank=True, max_length=4000, default="")
+    topic_title = serializers.CharField(required=False, allow_blank=True, max_length=255, default="")
+    topic_description = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
+    check_citations = serializers.BooleanField(required=False, default=True)
+    limit = serializers.IntegerField(required=False, min_value=1, max_value=12, default=6)
+    use_embeddings = serializers.BooleanField(required=False, default=True)
+    llm_providers = RuntimeProviderConfigSerializer(many=True, required=False, default=list)
+    embedding_provider = RuntimeProviderConfigSerializer(required=False, allow_null=True, default=None)
 
 
 class QuranSuggestRequestSerializer(serializers.Serializer):

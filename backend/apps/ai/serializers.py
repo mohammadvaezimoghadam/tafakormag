@@ -13,7 +13,19 @@ class GatewayRefineRequestSerializer(serializers.Serializer):
         default=None,
     )
     topic_id = serializers.IntegerField(required=False, allow_null=True, default=None)
+    selected_text = serializers.CharField(required=False, allow_blank=True, max_length=4000, default="")
     stream = serializers.BooleanField(required=False, default=False)
+
+
+class GatewayReviewRequestSerializer(serializers.Serializer):
+    text = serializers.CharField(required=True, allow_blank=False, max_length=12000)
+    selected_text = serializers.CharField(required=False, allow_blank=True, max_length=4000, default="")
+    topic_id = serializers.IntegerField(required=False, allow_null=True, default=None)
+    check_citations = serializers.BooleanField(required=False, default=True)
+    limit = serializers.IntegerField(required=False, min_value=1, max_value=12, default=6)
+    translation_edition_id = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=64, default=None
+    )
 
 
 class GatewayQuranSuggestRequestSerializer(serializers.Serializer):
