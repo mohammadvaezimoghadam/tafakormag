@@ -34,6 +34,20 @@ def test_format_text_for_telegram():
     assert format_text_for_telegram("Use `https://example.com` in code") == 'Use <code>https://example.com</code> in code'
     # Trailing punctuation should stay outside the link
     assert format_text_for_telegram("See https://example.com/p/1.") == 'See <a href="https://example.com/p/1">https://example.com/p/1</a>.'
+    # Quran blockquote conversion
+    assert (
+        format_text_for_telegram(
+            "> فَإِنَّ مَعَ الْعُسْرِ يُسْرًا\n> پس بی‌گمان با دشواری آسانی است (۵)\n> — سوره الشرح، آیه ۵\n\nیادداشت **مهم**"
+        )
+        == "<blockquote>فَإِنَّ مَعَ الْعُسْرِ يُسْرًا\nپس بی‌گمان با دشواری آسانی است (۵)\n— سوره الشرح، آیه ۵</blockquote>\n\nیادداشت <b>مهم</b>"
+    )
+    # Headings, strikethrough, and bullet lists
+    assert format_text_for_telegram("## تیتر بخش") == "<b>تیتر بخش</b>"
+    assert format_text_for_telegram("~~حذف شده~~") == "<s>حذف شده</s>"
+    assert format_text_for_telegram("* مورد اول\n* مورد دوم") == "• مورد اول\n• مورد دوم"
+    assert format_text_for_telegram("- مورد اول\n- مورد دوم") == "• مورد اول\n• مورد دوم"
+    # Underscores in handles/hashtags must stay untouched
+    assert format_text_for_telegram("@tafakor_bot #جامعه_نیکوکاری") == "@tafakor_bot #جامعه_نیکوکاری"
 
 class StopTestLoop(BaseException):
     """Exception raised to safely break out of the infinite task_processor/bot_manager loop."""

@@ -22,24 +22,35 @@ from telegram.error import TelegramError
 from api_client import APIClient
 from logger_config import setup_logger
 
-def format_text_for_telegram(text: str) -> str:
-    if not text:
+def _format_inline_for_telegram(raw_text: str) -> str:
+    """Escapes HTML and converts inline Markdown (`code`, **bold**, *italic*, ~~strike~~, links, URLs)."""
+    if not raw_text:
         return ""
-    # 1. Escape HTML special characters
-    escaped = html.escape(text)
-    
-    # 2. Convert standard markdown sequences to HTML:
-    # inline code: `code` -> <code>code</code>
-    escaped = re.sub(r'`([^`\n]+)`', r'<code>\1</code>', escaped)
+
+    escaped = html.escape(raw_text)
+
+    # Protect inline code segments before applying bold/italic/strike/URL rules
+    code_tokens: list[str] = []
+
+    def _stash_code(match):
+        idx = len(code_tokens)
+        code_tokens.append(f"<code>{match.group(1)}</code>")
+        return f"\x00TGCODE{idx}\x00"
+
+    escaped = re.sub(r'`([^`\n]+)`', _stash_code, escaped)
     # bold: **bold** -> <b>bold</b>
     escaped = re.sub(r'\*\*([^*]+)\*\*', r'<b>\1</b>', escaped)
-    # italic: *italic* -> <i>italic</i>
+    # strikethrough: ~~strike~~ -> <s>strike</s>
+    escaped = re.sub(r'~~([^~\n]+)~~', r'<s>\1</s>', escaped)
+    # italic: *italic* -> <i>italic</i> (intentionally excludes _..._ to keep @usernames/#hashtags intact)
     escaped = re.sub(r'\*([^*]+)\*', r'<i>\1</i>', escaped)
     # markdown link: [text](url) -> <a href="url">text</a>
     escaped = re.sub(r'\[([^\]]+)\]\((https?://[^\s\)]+)\)', r'<a href="\2">\1</a>', escaped)
-    
-    # 3. Convert standalone/raw URLs (http/https) to clickable <a href="url">url</a> links
-    # Avoid replacing URLs already inside HTML tags (like <a href="...">) or <code>/<pre> blocks
+
+    for idx, code_html in enumerate(code_tokens):
+        escaped = escaped.replace(f"\x00TGCODE{idx}\x00", code_html)
+
+    # Convert standalone/raw URLs (http/https) outside <a>, <code>, <pre>
     parts = re.split(r'(</?[a-zA-Z][^>]*>)', escaped)
     in_tag_name = None
     url_pattern = re.compile(r'(https?://[^\s<>"\'`]+)')
@@ -77,6 +88,56 @@ def format_text_for_telegram(text: str) -> str:
                 result_parts.append(part)
 
     return "".join(result_parts)
+
+
+def format_text_for_telegram(text: str) -> str:
+    if not text:
+        return ""
+
+    lines = text.replace("\r\n", "\n").split("\n")
+    blocks: list[str] = []
+    quote_lines: list[str] = []
+    normal_lines: list[str] = []
+
+    def _flush_quote():
+        if not quote_lines:
+            return
+        inner = _format_inline_for_telegram("\n".join(quote_lines))
+        blocks.append(f"<blockquote>{inner}</blockquote>")
+        quote_lines.clear()
+
+    def _flush_normal():
+        if not normal_lines:
+            return
+        blocks.append(_format_inline_for_telegram("\n".join(normal_lines)))
+        normal_lines.clear()
+
+    for line in lines:
+        quote_match = re.match(r'^\s*>(?:\s?(.*))?$', line)
+        if quote_match:
+            _flush_normal()
+            quote_lines.append(quote_match.group(1) or "")
+            continue
+
+        _flush_quote()
+
+        heading_match = re.match(r'^\s*#{1,6}\s+(.+?)\s*$', line)
+        if heading_match:
+            _flush_normal()
+            blocks.append(f"<b>{_format_inline_for_telegram(heading_match.group(1))}</b>")
+            continue
+
+        bullet_match = re.match(r'^(\s*)[-*]\s+(.+)$', line)
+        if bullet_match:
+            normal_lines.append(f"{bullet_match.group(1)}• {bullet_match.group(2)}")
+            continue
+
+        normal_lines.append(line)
+
+    _flush_quote()
+    _flush_normal()
+
+    return "\n".join(blocks)
 
 # تنظیم لاگر
 logger = setup_logger("bot_runner", "runner.log")
