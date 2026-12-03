@@ -12,6 +12,7 @@ from apps.subscriptions.utils import has_active_subscription, invalidate_user_su
 User = get_user_model()
 
 
+@override_settings(BAZAAR_SANDBOX=True, BAZAAR_CLIENT_ID='')
 class SubscriptionSystemTests(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user(
@@ -108,6 +109,17 @@ class SubscriptionSystemTests(APITestCase):
 
         # مجموع اعتبار باید حدود ۱۲۰ روز باشد
         self.assertGreaterEqual(data['subscription']['remaining_days'], 119)
+
+    def test_verify_quarterly_plan_grants_90_days_in_sandbox(self):
+        """تست اعطای دقیق ۹۰ روز برای پلن ۳ ماهه در حالت شبیه‌سازی"""
+        self.client.force_authenticate(user=self.user)
+        res = self.client.post(
+            '/api/subscriptions/verify/',
+            data={'sku': 'sub_vip_3m', 'purchase_token': 'mock_token_quarterly_90'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.json()['subscription']['remaining_days'], 90)
 
     def test_user_subscription_status_endpoint(self):
         """تست استعلام وضعیت اشتراک کاربر جاری"""

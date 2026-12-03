@@ -112,7 +112,6 @@ class BazaarVerificationService:
             mock_payload = {
                 "kind": "androidpublisher#subscriptionPurchase",
                 "initiationTimestampMsec": int(timezone.now().timestamp() * 1000),
-                "validUntilTimestampMsec": int((timezone.now() + timedelta(days=30)).timestamp() * 1000),
                 "autoRenewing": True,
                 "mock": True
             }
@@ -349,7 +348,7 @@ class SubscriptionService:
             # محاسبه تاریخ انقضا با اولویت پاسخ رسمی کافه‌بازار (برای پشتیبانی از تست‌های ۵ دقیقه‌ای بازار)
             bazaar_msec = payload.get('validUntilTimestampMsec')
             bazaar_expiry = None
-            if bazaar_msec and isinstance(bazaar_msec, (int, float)) and bazaar_msec > 0:
+            if not payload.get('mock') and bazaar_msec and isinstance(bazaar_msec, (int, float)) and bazaar_msec > 0:
                 from datetime import datetime, timezone as py_tz
                 bazaar_expiry = datetime.fromtimestamp(bazaar_msec / 1000, tz=py_tz.utc)
 
