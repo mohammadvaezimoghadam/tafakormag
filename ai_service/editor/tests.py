@@ -97,6 +97,26 @@ class EditorEndpointsTests(TestCase):
         self.assertIn("تدبر در قرآن", sent_messages[1]["content"])
         self.assertIn("ادبی", sent_messages[1]["content"])
 
+    @patch("editor.services.editor_service.LLMClient.chat_completion")
+    def test_proofread_excludes_topic_metadata(self, mock_chat):
+        mock_chat.return_value = "من می‌خواهم دقیق‌تر بنویسم."
+
+        resp = self.client.post(
+            "/v1/editor/refine/",
+            {
+                "action": "proofread",
+                "topic_title": "جامعه نیکوکاری",
+                "topic_description": "کانال نیکوکاری #جامعه_نیکوکاری",
+                "text": "من میخوام دقیقتر بنویسم",
+            },
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        sent_messages = mock_chat.call_args.kwargs["messages"]
+        self.assertNotIn("جامعه نیکوکاری", sent_messages[1]["content"])
+        self.assertNotIn("#جامعه_نیکوکاری", sent_messages[1]["content"])
+
     @patch("editor.services.editor_service.LLMClient.stream_chat_completion")
     def test_refine_streaming_sse(self, mock_stream):
         mock_stream.return_value = iter(["سلام ", "دنیا"])
