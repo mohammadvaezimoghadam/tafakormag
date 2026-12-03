@@ -15,6 +15,7 @@ from .prompts import (
     build_ayah_reason_messages,
     build_quran_intent_messages,
     build_refine_messages,
+    build_review_messages,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ class EditorAIService:
         tone: Optional[str] = None,
         topic_title: str = "",
         topic_description: str = "",
+        selected_text: str = "",
         llm_providers: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         if action not in ACTION_SYSTEM_SPECS:
@@ -75,6 +77,7 @@ class EditorAIService:
             tone=tone,
             topic_title=topic_title,
             topic_description=topic_description,
+            selected_text=selected_text,
         )
 
         try:
@@ -101,6 +104,7 @@ class EditorAIService:
         tone: Optional[str] = None,
         topic_title: str = "",
         topic_description: str = "",
+        selected_text: str = "",
         llm_providers: Optional[List[Dict[str, Any]]] = None,
     ) -> Iterator[str]:
         if action not in ACTION_SYSTEM_SPECS:
@@ -114,6 +118,7 @@ class EditorAIService:
             tone=tone,
             topic_title=topic_title,
             topic_description=topic_description,
+            selected_text=selected_text,
         )
 
         chunks: List[str] = []
@@ -265,8 +270,186 @@ class EditorAIService:
             "results": merged,
         }
 
+    @classmethod
+    def review(
+        cls,
+        text: str,
+        selected_text: str = "",
+        topic_title: str = "",
+        topic_description: str = "",
+        check_citations: bool = True,
+        limit: int = 6,
+        use_embeddings: bool = True,
+        llm_providers: Optional[List[Dict[str, Any]]] = None,
+        embedding_provider: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        full_text = text or ""
+        clean_selected = (selected_text or "").strip()
+        target_text = clean_selected if clean_selected else full_text
+
+        related_hits: List[Dict[str, Any]] = []
+        search_mode = "disabled"
+        quran_context = ""
+
+        if check_citations and len(target_text.strip()) >= 8:
+            try:
+                search_res = HybridKnowledgeSearchService.search(
+                    query=target_text.strip()[:500],
+                    sources=[KnowledgeDocument.SOURCE_QURAN],
+                    limit=3,
+                    use_embeddings=use_embeddings,
+                    embedding_provider=embedding_provider,
+                )
+                related_hits = search_res.get("results", [])
+                search_mode = search_res.get("search_mode", "lexical_only")
+                if related_hits:
+                    quran_context = "\n".join(
+                        f"- ({h['external_id']}) {h.get('content', '')} | {h.get('secondary_content', '')[:160]}"
+                        for h in related_hits
+                    )
+            except Exception as exc:
+                logger.info("Review citation search skipped: %s", exc)
+
+        messages = build_review_messages(
+            text=full_text,
+            selected_text=clean_selected,
+            topic_title=topic_title,
+            topic_description=topic_description,
+            quran_context=quran_context,
+            max_items=limit,
+        )
+
+        try:
+            raw_output = LLMClient.chat_completion(
+                messages=messages,
+                temperature=0.15,
+                max_tokens=1600,
+                provider_configs=llm_providers,
+            )
+        except LLMClientError as exc:
+            raise EditorServiceError(str(exc), status_code=503) from exc
+
+        parsed = cls._parse_review_payload(raw_output)
+        scope_base_offset = full_text.find(clean_selected) if clean_selected else 0
+        if scope_base_offset < 0:
+            scope_base_offset = 0
+
+        items = cls._normalize_review_items(
+            raw_items=parsed.get("items") or [],
+            target_text=target_text,
+            full_text=full_text,
+            scope_base_offset=scope_base_offset,
+            max_items=limit,
+        )
+
+        return {
+            "summary": str(parsed.get("summary") or "").strip(),
+            "items": items,
+            "related_ayahs": [_format_quran_hit(h) for h in related_hits],
+            "search_mode": search_mode,
+        }
+
     @staticmethod
+    def _strip_json_fences(raw: str) -> str:
+        cleaned = (raw or "").strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            cleaned = "\n".join(lines).strip()
+        return cleaned
+
+    @classmethod
+    def _parse_review_payload(cls, raw: str) -> Dict[str, Any]:
+        cleaned = cls._strip_json_fences(raw)
+        try:
+            data = json.loads(cleaned)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            start_idx = cleaned.find("{")
+            end_idx = cleaned.rfind("}")
+            if start_idx != -1 and end_idx > start_idx:
+                try:
+                    data = json.loads(cleaned[start_idx : end_idx + 1])
+                    if isinstance(data, dict):
+                        return data
+                except Exception:
+                    pass
+        raise EditorServiceError(
+            "پاسخ ساختاریافته از سرویس بررسی متن دریافت نشد.",
+            status_code=502,
+        )
+
+    @staticmethod
+    def _normalize_review_items(
+        raw_items: List[Any],
+        target_text: str,
+        full_text: str,
+        scope_base_offset: int,
+        max_items: int,
+    ) -> List[Dict[str, Any]]:
+        valid_categories = {"typo", "grammar", "clarity", "style", "structure", "citation"}
+        valid_severities = {"error", "warning", "suggestion"}
+        normalized: List[Dict[str, Any]] = []
+        used_spans: List[tuple[int, int]] = []
+
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                continue
+            original = str(entry.get("original") or "")
+            replacement = str(entry.get("replacement") or "")
+            reason = str(entry.get("reason") or "").strip()
+            if not original.strip() or original == replacement:
+                continue
+
+            local_idx = target_text.find(original)
+            if local_idx < 0:
+                continue
+
+            start_offset = scope_base_offset + local_idx
+            end_offset = start_offset + len(original)
+            if full_text[start_offset:end_offset] != original:
+                global_idx = full_text.find(original)
+                if global_idx < 0:
+                    continue
+                start_offset = global_idx
+                end_offset = global_idx + len(original)
+
+            # Avoid duplicate/overlapping highlights on the exact same range
+            if any(not (end_offset <= s or start_offset >= e) for s, e in used_spans):
+                continue
+            used_spans.append((start_offset, end_offset))
+
+            category = str(entry.get("category") or "style").strip().lower()
+            if category not in valid_categories:
+                category = "style"
+            severity = str(entry.get("severity") or "suggestion").strip().lower()
+            if severity not in valid_severities:
+                severity = "suggestion"
+
+            normalized.append(
+                {
+                    "id": f"rev_{len(normalized) + 1}",
+                    "category": category,
+                    "severity": severity,
+                    "original": original,
+                    "replacement": replacement,
+                    "reason": reason,
+                    "start_offset": start_offset,
+                    "end_offset": end_offset,
+                }
+            )
+            if len(normalized) >= max_items:
+                break
+
+        return normalized
+
+    @classmethod
     def _generate_reasons(
+        cls,
         draft_text: str,
         hits: List[Dict[str, Any]],
         llm_providers: Optional[List[Dict[str, Any]]] = None,
@@ -283,12 +466,7 @@ class EditorAIService:
                 timeout=12,
                 provider_configs=llm_providers,
             )
-            # Strip optional markdown code fences if model wraps JSON
-            cleaned = raw.strip()
-            if cleaned.startswith("```"):
-                cleaned = cleaned.strip("`")
-                if cleaned.startswith("json"):
-                    cleaned = cleaned[4:].strip()
+            cleaned = cls._strip_json_fences(raw)
             parsed = json.loads(cleaned)
             if isinstance(parsed, list):
                 return [str(x).strip() for x in parsed]

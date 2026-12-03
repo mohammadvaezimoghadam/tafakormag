@@ -23,6 +23,7 @@ class ServerSentEventRenderer(BaseRenderer):
 
 from editor.serializers import (
     EditorRefineRequestSerializer,
+    EditorReviewRequestSerializer,
     EnrichWithQuranRequestSerializer,
     QuranSuggestRequestSerializer,
 )
@@ -51,6 +52,7 @@ class EditorRefineView(APIView):
                 tone=data.get("tone"),
                 topic_title=data.get("topic_title", ""),
                 topic_description=data.get("topic_description", ""),
+                selected_text=data.get("selected_text", ""),
                 llm_providers=llm_providers,
             )
             response = StreamingHttpResponse(
@@ -67,6 +69,7 @@ class EditorRefineView(APIView):
                 tone=data.get("tone"),
                 topic_title=data.get("topic_title", ""),
                 topic_description=data.get("topic_description", ""),
+                selected_text=data.get("selected_text", ""),
                 llm_providers=llm_providers,
             )
             return Response(result, status=status.HTTP_200_OK)
@@ -106,12 +109,43 @@ class EnrichWithQuranView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        result = EditorAIService.enrich_with_quran(
-            text=data["text"],
-            limit=data["limit"],
-            use_embeddings=data["use_embeddings"],
-            explain=data["explain"],
-            llm_providers=data.get("llm_providers") or None,
-            embedding_provider=data.get("embedding_provider"),
-        )
-        return Response(result, status=status.HTTP_200_OK)
+        try:
+            result = EditorAIService.enrich_with_quran(
+                text=data["text"],
+                limit=data["limit"],
+                use_embeddings=data["use_embeddings"],
+                explain=data["explain"],
+                llm_providers=data.get("llm_providers") or None,
+                embedding_provider=data.get("embedding_provider"),
+            )
+            return Response(result, status=status.HTTP_200_OK)
+        except EditorServiceError as exc:
+            return Response({"detail": exc.message}, status=exc.status_code)
+
+
+class EditorReviewView(APIView):
+    """
+    POST /v1/editor/review/
+    Structured M1-style inline critique items + verified Quran citations from RAG.
+    """
+
+    def post(self, request):
+        serializer = EditorReviewRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        try:
+            result = EditorAIService.review(
+                text=data["text"],
+                selected_text=data.get("selected_text", ""),
+                topic_title=data.get("topic_title", ""),
+                topic_description=data.get("topic_description", ""),
+                check_citations=data["check_citations"],
+                limit=data["limit"],
+                use_embeddings=data["use_embeddings"],
+                llm_providers=data.get("llm_providers") or None,
+                embedding_provider=data.get("embedding_provider"),
+            )
+            return Response(result, status=status.HTTP_200_OK)
+        except EditorServiceError as exc:
+            return Response({"detail": exc.message}, status=exc.status_code)

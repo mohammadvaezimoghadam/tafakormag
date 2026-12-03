@@ -55,6 +55,7 @@ class EditorEndpointsTests(TestCase):
     def test_editor_endpoints_require_service_key(self):
         for url, body in [
             ("/v1/editor/refine/", {"action": "proofread", "text": "سلام"}),
+            ("/v1/editor/review/", {"text": "سلام دنیا"}),
             ("/v1/quran/suggest/", {"query": "صبر"}),
             ("/v1/editor/enrich-with-quran/", {"text": "درباره صبر و امید"}),
         ]:
@@ -245,3 +246,81 @@ class EditorEndpointsTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         raw_chunks = b"".join(resp.streaming_content).decode("utf-8")
         self.assertIn('"result": "سلام تفکر"', raw_chunks)
+
+    @patch("editor.services.editor_service.LLMClient.chat_completion")
+    def test_review_returns_grounded_offsets_filters_hallucinations_and_finds_ayahs(self, mock_chat):
+        draft = "این متن تستی است که درباره آرامش دل با یاد خدا و آیت الکرسی می‌نویسم و میخوام بهتر شود."
+        mock_chat.return_value = """```json
+{
+  "summary": "متن خوبی است و یک اصلاح نگارشی دارد.",
+  "items": [
+    {
+      "category": "typo",
+      "severity": "error",
+      "original": "میخوام",
+      "replacement": "می‌خواهم",
+      "reason": "اصلاح املا و نیم‌فاصله"
+    },
+    {
+      "category": "style",
+      "severity": "suggestion",
+      "original": "عبارت ناموجود در متن",
+      "replacement": "جایگزین",
+      "reason": "باید حذف شود چون در متن نیست"
+    }
+  ]
+}
+```"""
+
+        resp = self.client.post(
+            "/v1/editor/review/",
+            {
+                "text": draft,
+                "check_citations": True,
+                "use_embeddings": False,
+                "limit": 5,
+            },
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["summary"], "متن خوبی است و یک اصلاح نگارشی دارد.")
+        self.assertEqual(len(body["items"]), 1)
+
+        item = body["items"][0]
+        self.assertEqual(item["id"], "rev_1")
+        self.assertEqual(item["original"], "میخوام")
+        self.assertEqual(item["replacement"], "می‌خواهم")
+        self.assertEqual(draft[item["start_offset"] : item["end_offset"]], "میخوام")
+        self.assertTrue(any(a["external_id"] == "2:255" for a in body["related_ayahs"]))
+
+    @patch("editor.services.editor_service.LLMClient.chat_completion")
+    def test_review_with_selected_text_computes_global_offsets(self, mock_chat):
+        full = "پاراگراف اول سالم است.\n\nاین بخش خیلی گنگ است و نیاز به اصلاح دارد."
+        selected = "این بخش خیلی گنگ است"
+        mock_chat.return_value = json.dumps(
+            {
+                "summary": "بازبینی بخش انتخاب‌شده",
+                "items": [
+                    {
+                        "category": "clarity",
+                        "severity": "suggestion",
+                        "original": "خیلی گنگ است",
+                        "replacement": "نیاز به توضیح روشن‌تر دارد",
+                        "reason": "بیان رسمی‌تر و دقیق‌تر",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+        resp = self.client.post(
+            "/v1/editor/review/",
+            {"text": full, "selected_text": selected, "check_citations": False},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        item = resp.json()["items"][0]
+        self.assertEqual(full[item["start_offset"] : item["end_offset"]], "خیلی گنگ است")

@@ -79,6 +79,7 @@ def build_refine_messages(
     tone: Optional[str] = None,
     topic_title: str = "",
     topic_description: str = "",
+    selected_text: str = "",
 ) -> List[Dict[str, str]]:
     spec = ACTION_SYSTEM_SPECS[action]
     system_prompt = str(spec["system"])
@@ -98,12 +99,74 @@ def build_refine_messages(
     if context_lines:
         user_sections.append("\n".join(context_lines))
 
-    label = "متن فعلی برای ادامه دادن:" if action == "continue" else "متن ورودی:"
-    user_sections.append(f"{label}\n\n{text.strip()}")
+    clean_selected = (selected_text or "").strip()
+    if clean_selected and clean_selected != text.strip():
+        user_sections.append(f"بخش انتخاب‌شده برای تغییر:\n\n{clean_selected}")
+        user_sections.append(f"کل متن برای درک زمینه (فقط بخش انتخاب‌شده را بازنویسی کن):\n\n{text.strip()[:2500]}")
+    else:
+        label = "متن فعلی برای ادامه دادن:" if action == "continue" else "متن ورودی:"
+        user_sections.append(f"{label}\n\n{text.strip()}")
 
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": "\n\n".join(user_sections)},
+    ]
+
+
+def build_review_messages(
+    text: str,
+    selected_text: str = "",
+    topic_title: str = "",
+    topic_description: str = "",
+    quran_context: str = "",
+    max_items: int = 6,
+) -> List[Dict[str, str]]:
+    """
+    Builds prompt for structured M1-style inline critique & improvement cards.
+    Returns strict JSON with exact verbatim `original` snippets for deterministic highlighting.
+    """
+    system_prompt = (
+        "شما ویراستار و مشاور محتوای حرفه‌ای در پلتفرم فرهنگی و قرآنی «تفکر» هستید.\n"
+        "وظیفه: متن کاربر را بررسی کنید و مهم‌ترین ایرادهای نگارشی/املایی، ابهام‌های جمله‌بندی، "
+        "پیشنهادهای بهبود بیان و صحت ارجاع به آیات قرآن را به شکل لیست پیشنهادهای نقطه‌ای برگردانید.\n"
+        "قوانین اکید:\n"
+        "۱. خروجی باید فقط یک شیء JSON معتبر باشد (بدون هیچ متن اضافه یا مارک‌داون).\n"
+        "۲. ساختار دقیق JSON:\n"
+        '{\n'
+        '  "summary": "یک جمله کوتاه درباره وضعیت کلی متن",\n'
+        '  "items": [\n'
+        '    {\n'
+        '      "category": "typo | grammar | clarity | style | structure | citation",\n'
+        '      "severity": "error | warning | suggestion",\n'
+        '      "original": "عبارت دقیق و کلمه‌به‌کلمه موجود در متن ورودی",\n'
+        '      "replacement": "عبارت اصلاح‌شده یا جایگزین پیشنهادی",\n'
+        '      "reason": "توضیح کوتاه فارسی (حداکثر ۱۵ کلمه)"\n'
+        '    }\n'
+        '  ]\n'
+        '}\n'
+        "۳. فیلد original باید عیناً و بدون حتی یک کاراکتر تغییر در متن ورودی وجود داشته باشد.\n"
+        f"۴. حداکثر {max_items} مورد مهم و واقعی برگردانید؛ اگر متن کاملاً سالم است، items را [] بگذارید.\n"
+        "۵. هرگز متن عربی آیهٔ قرآن را از حفظ تغییر ندهید؛ اگر مرجع معتبر آیات در متن زمینه داده شده، فقط از همان مرجع دقیق استفاده کنید."
+    )
+
+    sections: List[str] = []
+    if topic_title:
+        sections.append(f"نام تاپیک مقصد: {topic_title}")
+    if topic_description:
+        sections.append(f"توضیح تاپیک: {topic_description[:400]}")
+    if quran_context:
+        sections.append(f"آیات معتبر مرتبط از پایگاه داده:\n{quran_context}")
+
+    clean_selected = (selected_text or "").strip()
+    if clean_selected:
+        sections.append(f"بخش هدف برای بررسی (فیلد original باید از همین بخش باشد):\n\n{clean_selected}")
+        sections.append(f"زمینه کل متن:\n\n{text.strip()[:2500]}")
+    else:
+        sections.append(f"متن ورودی برای بررسی:\n\n{text.strip()}")
+
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": "\n\n".join(sections)},
     ]
 
 

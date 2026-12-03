@@ -75,9 +75,11 @@ class EditorAIGatewayTests(APITestCase):
         endpoints = [
             ("get", "/api/ai/editor/status/", None),
             ("post", "/api/ai/editor/refine/", {"action": "proofread", "text": "سلام"}),
+            ("post", "/api/ai/editor/review/", {"text": "سلام دنیا"}),
             ("post", "/api/ai/editor/quran-suggest/", {"query": "صبر"}),
             ("post", "/api/ai/editor/enrich-with-quran/", {"text": "متن تستی"}),
             ("get", "/api/notes/editor-ai/status/", None),
+            ("post", "/api/notes/editor-ai/review/", {"text": "سلام دنیا"}),
         ]
         for method, url, payload in endpoints:
             resp = getattr(self.client, method)(url, payload, format="json")
@@ -333,3 +335,70 @@ class EditorAIGatewayTests(APITestCase):
         mock_resp.json.return_value = {"query": "صبر", "search_mode": "hybrid", "suggestions": []}
         self.client.post("/api/ai/editor/quran-suggest/", {"query": "صبر"}, format="json")
         self.assertEqual(mock_post.call_args.kwargs["json"]["embedding_provider"]["model"], emb.model_name)
+
+    @patch("apps.ai.services.requests.post")
+    def test_review_gateway_hydrates_related_ayahs_and_records_quota(self, mock_post):
+        surah = QuranSurah.objects.create(
+            number=94,
+            name="الشرح",
+            english_name="Ash-Sharh",
+            english_name_translation="The Relief",
+            revelation_type="Meccan",
+            ayah_count=8,
+        )
+        edition = QuranEdition.objects.create(
+            identifier="fa.ansarian",
+            name="انصاریان",
+            english_name="Ansarian",
+            language="fa",
+            type="translation",
+        )
+        QuranAyah.objects.create(
+            edition=edition,
+            surah=surah,
+            number=6095,
+            number_in_surah=5,
+            juz=30,
+            text="ترجمه انصاریان: پس بی‌تردید با دشواری آسانی هست.",
+            normalized_text="ترجمه انصاریان پس بیتردید با دشواری اسانی هست",
+        )
+
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "summary": "متن خوب",
+            "items": [
+                {
+                    "id": "rev_1",
+                    "category": "typo",
+                    "severity": "error",
+                    "original": "میخوام",
+                    "replacement": "می‌خواهم",
+                    "reason": "نیم‌فاصله",
+                    "start_offset": 0,
+                    "end_offset": 6,
+                }
+            ],
+            "related_ayahs": [
+                {
+                    "external_id": "94:5",
+                    "surah_number": 94,
+                    "ayah_number": 5,
+                    "arabic_text": "فَإِنَّ مَعَ الْعُسْرِ يُسْرًا",
+                    "translation_text": "ترجمه پیش‌فرض",
+                }
+            ],
+            "search_mode": "lexical_only",
+        }
+        mock_post.return_value = mock_resp
+
+        self.client.force_authenticate(user=self.user)
+        resp = self.client.post(
+            "/api/ai/editor/review/",
+            {"text": "میخوام بنویسم", "translation_edition_id": "fa.ansarian"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        data = resp.json()
+        self.assertEqual(data["items"][0]["replacement"], "می‌خواهم")
+        self.assertIn("انصاریان", data["related_ayahs"][0]["translation_text"])
+        self.assertEqual(data["quota"]["used_today"], 1)
