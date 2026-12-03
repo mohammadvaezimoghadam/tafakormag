@@ -293,7 +293,8 @@ class EditorEndpointsTests(TestCase):
         self.assertEqual(item["original"], "میخوام")
         self.assertEqual(item["replacement"], "می‌خواهم")
         self.assertEqual(draft[item["start_offset"] : item["end_offset"]], "میخوام")
-        self.assertTrue(any(a["external_id"] == "2:255" for a in body["related_ayahs"]))
+        self.assertEqual(body["related_ayahs"], [])
+        self.assertEqual(body["search_mode"], "disabled")
 
     @patch("editor.services.editor_service.LLMClient.chat_completion")
     def test_review_with_selected_text_computes_global_offsets(self, mock_chat):

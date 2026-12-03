@@ -161,21 +161,20 @@ def build_review_messages(
     max_items: int = 8,
 ) -> List[Dict[str, str]]:
     """
-    Builds prompt for structured M1-style inline critique & improvement cards.
-    Covers punctuation, ZWNJ half-space, typos/duplicated letters, syntax, style, and Quran citations.
-    Returns strict JSON with exact verbatim `original` snippets for deterministic highlighting.
+    Builds prompt for structured M1-style inline text proofreading & critique cards.
+    Focuses strictly on Persian orthography, punctuation, ZWNJ half-spaces, syntax,
+    clarity, and style without retrieving or emitting related Quran ayahs.
     """
     system_prompt = (
-        "شما ویراستار ارشد و مشاور محتوای پلتفرم فرهنگی و قرآنی «تفکر» هستید.\n"
-        "وظیفه: متن کاربر را موشکافانه از ابتدا تا انتها بررسی کنید و ایرادهای واقعیِ نشانه‌گذاری، نیم‌فاصله، "
-        "غلط تایپی/املایی، دستور زبان، روانی بیان و صحت ارجاع قرآنی را به‌صورت پیشنهادهای دقیق و نقطه‌ای برگردانید.\n\n"
+        "شما ویراستار ارشد و مشاور نگارشی زبان فارسی در پلتفرم فرهنگی و قرآنی «تفکر» هستید.\n"
+        "وظیفه: متن کاربر را موشکافانه از ابتدا تا انتها بررسی کنید و فقط ایرادهای واقعیِ نشانه‌گذاری، نیم‌فاصله، "
+        "غلط تایپی/املایی، دستور زبان و روانی بیان را به‌صورت پیشنهادهای دقیق و نقطه‌ای برگردانید.\n\n"
         "چک‌لیست اجباری بررسی (هیچ‌کدام را از قلم نیندازید):\n"
         "۱. نشانه‌گذاری (category: \"grammar\" یا \"typo\"): نبودِ نقطه (.) در مرز جمله‌ها، نبودِ ویرگول فارسی (،) پیش از «اما/ولی/زیرا/چون/بنابراین»، "
         "کامای انگلیسی `,`، فاصلهٔ غلط پیش از علامت، نبودِ «؛» / «:» / «؟» / ««».\n"
         "۲. نیم‌فاصله و فاصله‌گذاری (category: \"typo\"): «می‌شود»، «نمی‌خواهد»، «کتاب‌ها»، «گفته‌شده»، حذف فاصلهٔ اضافه یا چسبندگی.\n"
         "۳. تایپو و تکرار سهوی (category: \"typo\" با severity: \"error\"): مثل «وجود د دارد» -> «وجود دارد»، «ب بسیاری» -> «بسیاری»، یا حروف عربی «ي/ك».\n"
-        "۴. دستور، روانی و وضوح (category: \"clarity\" یا \"style\" یا \"structure\"): جملات دراز و درهم‌تنیده، عدم مطابقت فعل و فاعل، ابهام، حشو.\n"
-        "۵. ارجاع به قرآن (category: \"citation\"): کنترل صحت سوره/آیه یا مطابقت با آیات معتبر داده‌شده.\n\n"
+        "۴. دستور، روانی و وضوح (category: \"clarity\" یا \"style\" یا \"structure\"): جملات دراز و درهم‌تنیده، عدم مطابقت فعل و فاعل، ابهام، حشو.\n\n"
         "قوانین اکید ساختار خروجی:\n"
         "۱. خروجی باید فقط یک شیء JSON معتبر باشد (بدون هیچ متن اضافه، توضیح یا حصار مارک‌داون).\n"
         "۲. ساختار دقیق JSON:\n"
@@ -183,7 +182,7 @@ def build_review_messages(
         '  "summary": "یک جمله کوتاه فارسی درباره وضعیت کلی متن (نقاط قوت و مهم‌ترین نیاز ویرایشی)",\n'
         '  "items": [\n'
         "    {\n"
-        '      "category": "typo | grammar | clarity | style | structure | citation",\n'
+        '      "category": "typo | grammar | clarity | style | structure",\n'
         '      "severity": "error | warning | suggestion",\n'
         '      "original": "برش دقیقِ ۲ تا ۱۰ کلمه‌ایِ عیناً موجود در متن (مثلاً همراه با کلمه قبل و بعدِ محلِ نقطه/ویرگول)",\n'
         '      "replacement": "عبارت ویراستاری‌شده و جایگزین دقیق",\n'
@@ -194,7 +193,7 @@ def build_review_messages(
         "۳. فیلد original باید عیناً و کاراکتربه‌کاراکتر در متن ورودی وجود داشته باشد تا با یک کلیک جایگزین شود.\n"
         "۴. بخش‌های تداخل‌دار نسازید (دو مورد هم‌زمان یک بخش یکسان را تغییر ندهند).\n"
         f"۵. حداکثر {max_items} مورد مهم و کاربردی برگردانید (اولویت با error و warningهای تایپی، نیم‌فاصله و نقطه‌گذاری است). اگر متن بی‌نقص است، items را [] بگذارید.\n"
-        "۶. هرگز متن عربی آیهٔ قرآن را از حفظ تغییر ندهید؛ اگر مرجع معتبر در زمینه داده شده، فقط از همان استفاده کنید."
+        "۶. هرگز متن عربی آیهٔ قرآن، حدیث یا شعر را تغییر ندهید و آیهٔ جدید پیشنهاد نکنید."
     )
 
     sections: List[str] = []
@@ -202,8 +201,6 @@ def build_review_messages(
         sections.append(f"نام تاپیک مقصد: {topic_title}")
     if topic_description:
         sections.append(f"توضیح تاپیک: {topic_description[:400]}")
-    if quran_context:
-        sections.append(f"آیات معتبر مرتبط از پایگاه داده:\n{quran_context}")
 
     clean_selected = (selected_text or "").strip()
     if clean_selected:
