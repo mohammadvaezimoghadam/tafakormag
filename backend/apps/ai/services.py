@@ -434,7 +434,7 @@ class EditorAIGatewayService:
         if emb_providers:
             payload["embedding_provider"] = emb_providers[0]
 
-        result = cls._post_json("/v1/editor/review/", payload, timeout=35)
+        result = cls._post_json("/v1/editor/review/", payload, timeout=48)
         cls._hydrate_quran_translations(
             result.get("related_ayahs", []),
             translation_edition_id=translation_edition_id,

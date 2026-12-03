@@ -2,11 +2,13 @@
 OpenAI-compatible Embedding API client for ai_service.
 Supports dynamic per-request provider configs (from Tafakor Admin) with .env fallback.
 """
+import hashlib
 import logging
 import time
 from typing import Any, Dict, List, Optional
 import requests
 from django.conf import settings
+from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ class EmbeddingClient:
         model: Optional[str] = None,
         provider_config: Optional[Dict[str, Any]] = None,
         max_retries: int = 0,
+        timeout_override: Optional[int] = None,
     ) -> List[List[float]]:
         if not texts:
             return []
@@ -72,19 +75,17 @@ class EmbeddingClient:
             "Authorization": f"Bearer {resolved['api_key']}",
             "User-Agent": "Tafakor-AI-Service/1.0",
         }
-        if "openrouter.ai" in url:
-            headers["HTTP-Referer"] = "https://tafakormag.ir"
-            headers["X-Title"] = "Tafakor AI Knowledge Service"
 
         payload = {
             "model": chosen_model,
             "input": texts,
         }
 
+        req_timeout = timeout_override or resolved["timeout"]
         last_exc: Optional[Exception] = None
         for attempt in range(max_retries + 1):
             try:
-                resp = requests.post(url, json=payload, headers=headers, timeout=resolved["timeout"])
+                resp = requests.post(url, json=payload, headers=headers, timeout=req_timeout)
                 if resp.status_code == 429 and attempt < max_retries:
                     retry_after_raw = resp.headers.get("Retry-After", "")
                     try:
@@ -133,9 +134,23 @@ class EmbeddingClient:
         cleaned = (text or "").strip()
         if not cleaned or not cls.is_configured(provider_config):
             return None
+        resolved = cls.resolve_provider(provider_config)
+        cache_seed = f"{resolved['model']}|{cleaned[:500]}".encode("utf-8")
+        cache_key = f"rag_q_emb:{hashlib.sha256(cache_seed).hexdigest()}"
+        cached = cache.get(cache_key)
+        if isinstance(cached, list) and cached:
+            return cached
         try:
-            vectors = cls.embed_texts([cleaned], provider_config=provider_config)
-            return vectors[0] if vectors else None
+            vectors = cls.embed_texts(
+                [cleaned],
+                provider_config=provider_config,
+                max_retries=0,
+                timeout_override=8,
+            )
+            vec = vectors[0] if vectors else None
+            if vec:
+                cache.set(cache_key, vec, timeout=1800)
+            return vec
         except EmbeddingClientError as exc:
             logger.warning("Query embedding failed, falling back to lexical search: %s", exc)
             return None
