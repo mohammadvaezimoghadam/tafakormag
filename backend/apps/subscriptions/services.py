@@ -276,21 +276,24 @@ class SubscriptionService:
         default_pkg_setting = 'MYKET_PACKAGE_NAME' if marketplace == 'myket' else 'BAZAAR_PACKAGE_NAME'
         effective_package = (package_name or '').strip() or getattr(settings, default_pkg_setting, 'com.qurantafakor.app')
 
-        # ۱. بررسی امنیتی: جلوگیری قطعی از سوءاستفاده از توکن تکراری (Replay Attack و تمدید مضاعف)
+        # ۱. بررسی امنیتی اولیه روی لاگ قبلی (Replay Attack و تفاوت فروشگاه/پلن)
         existing_log = PurchaseVerificationLog.objects.filter(
             purchase_token=purchase_token
         ).first()
+        was_verified = bool(existing_log and existing_log.is_verified)
+        prev_payload = (existing_log.bazaar_payload or {}) if existing_log else {}
+        prev_valid_ms = prev_payload.get('validUntilTimestampMsec')
 
-        if existing_log and existing_log.is_verified:
-            if existing_log.user_id != user.id:
-                raise ValidationError({
-                    'purchase_token': 'این توکن خرید قبلاً توسط کاربر دیگری در سامانه ثبت و استفاده شده است.'
-                })
+        if was_verified:
             if existing_log.sku != sku:
                 raise ValidationError({
                     'purchase_token': 'این توکن خرید قبلاً برای پلن دیگری ثبت شده است.'
                 })
             if marketplace == 'myket':
+                if existing_log.user_id != user.id:
+                    raise ValidationError({
+                        'purchase_token': 'این توکن خرید قبلاً توسط کاربر دیگری در سامانه ثبت و استفاده شده است.'
+                    })
                 existing_sub = UserSubscription.objects.filter(
                     user=user,
                     plugin_identifier=plan.plugin_identifier,
@@ -313,6 +316,28 @@ class SubscriptionService:
                 purchase_token=purchase_token
             )
             default_verify_error = 'تایید خرید در وب‌سرویس کافه‌بازار ناموفق بود.'
+
+        new_valid_ms = payload.get('validUntilTimestampMsec')
+        is_cross_user_verified = bool(was_verified and existing_log.user_id != user.id)
+        is_real_bazaar_renewal_or_upgrade = bool(
+            is_valid
+            and marketplace == 'cafebazaar'
+            and not payload.get('mock')
+            and (
+                prev_payload.get('mock')
+                or (
+                    isinstance(new_valid_ms, (int, float))
+                    and isinstance(prev_valid_ms, (int, float))
+                    and new_valid_ms > prev_valid_ms
+                )
+            )
+        )
+
+        # جلوگیری از انتقال/سوءاستفاده توکن کاربر دیگر در صورتی که پرداخت جدید واقعی در کافه‌بازار رخ نداده باشد
+        if is_cross_user_verified and not is_real_bazaar_renewal_or_upgrade:
+            raise ValidationError({
+                'purchase_token': 'این توکن خرید قبلاً توسط کاربر دیگری در سامانه ثبت و استفاده شده است.'
+            })
 
         # ۳. ثبت یا به‌روزرسانی گزارش شفاف در لاگ‌های وریفای (امکان تلاش مجدد در صورت خطای موقت قبلی)
         verification_log, _ = PurchaseVerificationLog.objects.update_or_create(
@@ -352,10 +377,41 @@ class SubscriptionService:
                 from datetime import datetime, timezone as py_tz
                 bazaar_expiry = datetime.fromtimestamp(bazaar_msec / 1000, tz=py_tz.utc)
 
+            same_token_extended = bool(
+                was_verified
+                and not payload.get('mock')
+                and not prev_payload.get('mock')
+                and isinstance(new_valid_ms, (int, float))
+                and isinstance(prev_valid_ms, (int, float))
+                and new_valid_ms > prev_valid_ms
+            )
+            same_token_unchanged = bool(
+                was_verified
+                and not is_cross_user_verified
+                and marketplace == 'cafebazaar'
+                and not payload.get('mock')
+                and not prev_payload.get('mock')
+                and isinstance(new_valid_ms, (int, float))
+                and isinstance(prev_valid_ms, (int, float))
+                and new_valid_ms <= prev_valid_ms
+            )
+
             if current_active_sub:
-                # تمدید اعتبار: در صورت بازگشت تاریخ رسمی بازار از آن استفاده می‌شود؛ در غیر اینصورت روزهای پلن افزوده می‌شود
-                if bazaar_expiry:
-                    new_expiry = bazaar_expiry
+                if same_token_unchanged and bazaar_expiry:
+                    # بازیابی یا تکرار همان توکن بدون پرداخت جدید: عدم افزودن روز تکراری و عدم کاهش اعتبار
+                    new_expiry = max(current_active_sub.expires_at, bazaar_expiry)
+                elif same_token_extended:
+                    # تمدید مجدد همان توکن در کافه‌بازار: افزودن دقیق اختلاف زمانی پرداخت جدید
+                    added_delta = timedelta(milliseconds=(new_valid_ms - prev_valid_ms))
+                    new_expiry = max(now, current_active_sub.expires_at) + added_delta
+                elif bazaar_expiry:
+                    # خرید جدید متوالی با پلن/توکن جدید در کافه‌بازار: جمع شدن دوره خرید جدید به انتهای اشتراک فعلی
+                    init_ms = payload.get('initiationTimestampMsec')
+                    if isinstance(init_ms, (int, float)) and bazaar_msec > init_ms:
+                        bazaar_span = timedelta(milliseconds=(bazaar_msec - init_ms))
+                    else:
+                        bazaar_span = max(timedelta(0), bazaar_expiry - now)
+                    new_expiry = max(now, current_active_sub.expires_at) + bazaar_span
                 else:
                     base_time = max(now, current_active_sub.expires_at)
                     new_expiry = base_time + timedelta(days=plan.duration_days)
@@ -367,8 +423,10 @@ class SubscriptionService:
                 current_active_sub.save(update_fields=['expires_at', 'plan', 'source', 'status', 'updated_at'])
                 user_sub = current_active_sub
             else:
-                # اشتراک جدید: همگام‌سازی مستقیم با تاریخ رسمی و معتبر بازار (پشتیبانی کامل از تست‌های ۵ دقیقه‌ای و پروداکشن)
-                if bazaar_expiry:
+                if is_cross_user_verified and same_token_extended:
+                    # تغییر حساب کاربری و پرداخت واقعی جدید روی همان توکن: فقط مدت پرداخت جدید اعطا می‌شود
+                    new_expiry = now + timedelta(milliseconds=(new_valid_ms - prev_valid_ms))
+                elif bazaar_expiry:
                     new_expiry = bazaar_expiry
                 else:
                     new_expiry = now + timedelta(days=plan.duration_days)
