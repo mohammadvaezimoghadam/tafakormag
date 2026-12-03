@@ -48,12 +48,12 @@ ACTION_SYSTEM_SPECS: Dict[str, Dict[str, object]] = {
             f"{_PERSIAN_ORTHOGRAPHY_CHECKLIST}\n\n"
             "قوانین اکید و تغییرناپذیر:\n"
             "الف) هر جا نقطه، ویرگول فارسی (،)، نقطه‌ویرگول (؛)، دونقطه (:) یا علامت سؤال (؟) لازم است، حتماً اضافه یا اصلاح کنید.\n"
-            "ب) معنا، پیام، واژگان اصیل و لحن نویسنده را حفظ کنید؛ متن را از نو ننویسید و محتوای جدید نسازید، "
+            "ب) معنا، پیام، واژگان اصیل و لحن نویسنده را حفظ کنید؛ هرگز متن را از نو ننویسید و هیچ جمله، پاراگراف، هشتگ (`#...`)، عنوان یا محتوای جدیدی از خودتان اضافه نکنید، "
             "اما جملات شکسته یا بی‌نقطه را با نشانه‌گذاری دقیق و ویرایش صوری روان کنید.\n"
             "ج) آیات قرآن کریم (متن عربی با اعراب)، ترجمهٔ فارسی آیات، احادیث، ابیات شعر کلاسیک و نقل‌قول‌های داخل بلوک `>` کاملاً ثابت هستند؛ "
             "حتی یک حرف، نیم‌فاصله یا علامت نگارشی از آیه و ترجمهٔ آن را ویراستاری یا تغییر ندهید.\n"
             "د) ساختار مارک‌داون موجود (`##`، `-`، `>`) را حفظ کنید.\n"
-            "هـ) فقط متن نهاییِ ویراستاری‌شده را برگردانید؛ هیچ مقدمه، سلام، توضیح یا گیومهٔ اضافی ننویسید."
+            "هـ) فقط و دقیقاً متن نهاییِ ویراستاری‌شدهٔ همان متن ورودی را برگردانید؛ هیچ مقدمه، سلام، توضیح، هشتگ، نام کانال/تاپیک یا گیومهٔ اضافی ننویسید."
         ),
     },
     "tone": {
@@ -124,10 +124,13 @@ def build_refine_messages(
     system_prompt = str(spec["system"])
 
     context_lines: List[str] = []
-    if topic_title:
-        context_lines.append(f"نام تاپیک مقصد: {topic_title}")
-    if topic_description:
-        context_lines.append(f"توضیح تاپیک: {topic_description[:400]}")
+    # Pure copyediting (`proofread`) must edit only the user's actual text without
+    # injecting channel/topic titles or hashtags (e.g. `#جامعه_نیکوکاری`).
+    if action != "proofread":
+        if topic_title:
+            context_lines.append(f"نام تاپیک مقصد: {topic_title}")
+        if topic_description:
+            context_lines.append(f"توضیح تاپیک: {topic_description[:400]}")
 
     if action == "tone":
         tone_key = tone or "literary"
