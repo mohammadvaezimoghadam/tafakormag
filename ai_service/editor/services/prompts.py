@@ -141,7 +141,8 @@ def build_refine_messages(
     if clean_selected and clean_selected != text.strip():
         user_sections.append(f"بخش انتخاب‌شده برای تغییر:\n\n{clean_selected}")
         user_sections.append(
-            f"کل متن برای درک زمینه (فقط بخش انتخاب‌شده را بازنویسی/ویرایش کن و بقیه متن را برنگردان):\n\n{text.strip()[:2500]}"
+            "کل متن برای درک زمینه (هشدار اکید: هیچ خط یا واژه‌ای از متنِ زیر—به‌ویژه آیه یا ترجمه—را در خروجی تکرار نکنید؛ خروجی باید فقط و دقیقاً نسخهٔ ویراستاری‌شدهٔ «بخش انتخاب‌شده» باشد):\n\n"
+            f"{text.strip()[:2500]}"
         )
     else:
         label = "متن فعلی برای ادامه دادن:" if action == "continue" else "متن ورودی:"
