@@ -307,42 +307,18 @@ class EditorAIService:
         effective_limit = min(limit, 6) if len(target_text.strip()) < 450 else limit
 
         review_seed = (
-            f"{full_text}|{clean_selected}|{topic_title}|{check_citations}|{effective_limit}|{use_embeddings}"
+            f"{full_text}|{clean_selected}|{topic_title}|{effective_limit}"
         ).encode("utf-8")
         review_cache_key = f"editor_review:{hashlib.sha256(review_seed).hexdigest()}"
         cached_review = cache.get(review_cache_key)
         if isinstance(cached_review, dict):
             return cached_review
 
-        related_hits: List[Dict[str, Any]] = []
-        search_mode = "disabled"
-        quran_context = ""
-
-        if check_citations and len(target_text.strip()) >= 8:
-            try:
-                search_res = HybridKnowledgeSearchService.search(
-                    query=target_text.strip()[:500],
-                    sources=[KnowledgeDocument.SOURCE_QURAN],
-                    limit=3,
-                    use_embeddings=use_embeddings,
-                    embedding_provider=embedding_provider,
-                )
-                related_hits = search_res.get("results", [])
-                search_mode = search_res.get("search_mode", "lexical_only")
-                if related_hits:
-                    quran_context = "\n".join(
-                        f"- ({h['external_id']}) {h.get('content', '')} | {h.get('secondary_content', '')[:160]}"
-                        for h in related_hits
-                    )
-            except Exception as exc:
-                logger.info("Review citation search skipped: %s", exc)
-
         messages = build_review_messages(
             text=full_text,
             selected_text=clean_selected,
             topic_title=topic_title,
             topic_description=topic_description,
-            quran_context=quran_context,
             max_items=effective_limit,
         )
 
@@ -376,8 +352,8 @@ class EditorAIService:
         payload_result = {
             "summary": str(parsed.get("summary") or "").strip(),
             "items": items,
-            "related_ayahs": [_format_quran_hit(h) for h in related_hits],
-            "search_mode": search_mode,
+            "related_ayahs": [],
+            "search_mode": "disabled",
         }
         cache.set(review_cache_key, payload_result, timeout=60)
         return payload_result

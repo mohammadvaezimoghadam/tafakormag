@@ -421,7 +421,7 @@ class EditorAIGatewayService:
         llm_providers = cls.get_llm_provider_configs()
         provider_sig = "|".join(f"{p['base_url']}:{p['model']}" for p in llm_providers)
         raw_key = (
-            f"{text}|{selected_text}|{topic_id or 0}|{check_citations}|{limit}|{provider_sig}"
+            f"{text}|{selected_text}|{topic_id or 0}|{limit}|{provider_sig}"
         ).encode("utf-8")
         cache_key = f"editor_ai:review:{hashlib.sha256(raw_key).hexdigest()}"
         result = cache.get(cache_key)
@@ -432,28 +432,23 @@ class EditorAIGatewayService:
                 "selected_text": selected_text,
                 "topic_title": topic_ctx["topic_title"],
                 "topic_description": topic_ctx["topic_description"],
-                "check_citations": check_citations,
+                "check_citations": False,
                 "limit": limit,
-                # Keep review fast & preserve RPM quota: citation lookup uses sub-15ms
-                # direct reference + normalized lexical matching (semantic stays on quran-suggest/enrich).
                 "use_embeddings": False,
             }
             if llm_providers:
                 payload["llm_providers"] = llm_providers
 
             result = cls._post_json("/v1/editor/review/", payload, timeout=48)
+            result["related_ayahs"] = []
             cache.set(cache_key, result, timeout=90)
         else:
             result = {
                 **result,
                 "items": [dict(item) for item in result.get("items", [])],
-                "related_ayahs": [dict(a) for a in result.get("related_ayahs", [])],
+                "related_ayahs": [],
             }
 
-        cls._hydrate_quran_translations(
-            result.get("related_ayahs", []),
-            translation_edition_id=translation_edition_id,
-        )
         cls.record_usage(user)
         result["quota"] = cls.get_user_access_status(user)
         return result

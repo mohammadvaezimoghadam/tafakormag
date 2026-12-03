@@ -400,7 +400,8 @@ class EditorAIGatewayTests(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         data = resp.json()
         self.assertEqual(data["items"][0]["replacement"], "می‌خواهم")
-        self.assertIn("انصاریان", data["related_ayahs"][0]["translation_text"])
+        self.assertEqual(data["related_ayahs"], [])
+        self.assertFalse(mock_post.call_args.kwargs["json"]["check_citations"])
         self.assertEqual(data["quota"]["used_today"], 1)
 
     @patch("apps.ai.services.requests.post")
