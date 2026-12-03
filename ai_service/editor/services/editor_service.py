@@ -3,9 +3,11 @@ Core Editor AI orchestration service:
 - Text refinement, tone shifting, continuation, post polishing, and summarization (sync & SSE)
 - Zero-hallucination Quran suggestion and draft enrichment backed strictly by KnowledgeDocument
 """
+import hashlib
 import json
 import logging
 from typing import Any, Dict, Iterator, List, Optional
+from django.core.cache import cache
 from knowledge.models import KnowledgeDocument
 from knowledge.services.quran_parser import parse_quran_references
 from knowledge.services.search_service import HybridKnowledgeSearchService
@@ -302,6 +304,15 @@ class EditorAIService:
         full_text = text or ""
         clean_selected = (selected_text or "").strip()
         target_text = clean_selected if clean_selected else full_text
+        effective_limit = min(limit, 6) if len(target_text.strip()) < 450 else limit
+
+        review_seed = (
+            f"{full_text}|{clean_selected}|{topic_title}|{check_citations}|{effective_limit}|{use_embeddings}"
+        ).encode("utf-8")
+        review_cache_key = f"editor_review:{hashlib.sha256(review_seed).hexdigest()}"
+        cached_review = cache.get(review_cache_key)
+        if isinstance(cached_review, dict):
+            return cached_review
 
         related_hits: List[Dict[str, Any]] = []
         search_mode = "disabled"
@@ -332,14 +343,14 @@ class EditorAIService:
             topic_title=topic_title,
             topic_description=topic_description,
             quran_context=quran_context,
-            max_items=limit,
+            max_items=effective_limit,
         )
 
         try:
             raw_output = LLMClient.chat_completion(
                 messages=messages,
                 temperature=0.15,
-                max_tokens=1600,
+                max_tokens=1100,
                 provider_configs=llm_providers,
             )
         except LLMClientError as exc:
@@ -359,15 +370,17 @@ class EditorAIService:
             target_text=target_text,
             full_text=full_text,
             scope_base_offset=scope_base_offset,
-            max_items=limit,
+            max_items=effective_limit,
         )
 
-        return {
+        payload_result = {
             "summary": str(parsed.get("summary") or "").strip(),
             "items": items,
             "related_ayahs": [_format_quran_hit(h) for h in related_hits],
             "search_mode": search_mode,
         }
+        cache.set(review_cache_key, payload_result, timeout=60)
+        return payload_result
 
     @staticmethod
     def _strip_json_fences(raw: str) -> str:
