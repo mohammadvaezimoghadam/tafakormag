@@ -324,3 +324,125 @@ class EditorEndpointsTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         item = resp.json()["items"][0]
         self.assertEqual(full[item["start_offset"] : item["end_offset"]], "خیلی گنگ است")
+
+    @override_settings(
+        AI_API_KEY="blocked-openrouter-key",
+        AI_API_BASE_URL="https://openrouter.ai/api/v1",
+    )
+    @patch("editor.services.llm_client.requests.post")
+    def test_admin_provider_never_falls_back_to_env_openrouter_and_sanitizes_429(self, mock_post):
+        rate_resp = type("Resp", (), {
+            "status_code": 429,
+            "headers": {"x-ratelimit-reset-requests": "42s"},
+            "close": lambda self: None,
+            "raise_for_status": lambda self: (_ for _ in ()).throw(
+                requests.HTTPError("429 Client Error", response=self)
+            ),
+        })()
+        mock_post.return_value = rate_resp
+
+        resp = self.client.post(
+            "/v1/editor/refine/",
+            {
+                "action": "polish_post",
+                "text": "متن تست",
+                "stream": True,
+                "llm_providers": [
+                    {
+                        "name": "AvalAI",
+                        "api_key": "avalai-key",
+                        "base_url": "https://api.avalai.ir/v1",
+                        "model": "gpt-4o-mini",
+                    }
+                ],
+            },
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        raw_chunks = b"".join(resp.streaming_content).decode("utf-8")
+        # Strictly called only AvalAI (never openrouter.ai) and sanitized Persian error
+        self.assertEqual(mock_post.call_count, 1)
+        self.assertIn("api.avalai.ir", mock_post.call_args.args[0])
+        self.assertNotIn("openrouter.ai", raw_chunks)
+        self.assertNotIn("403", raw_chunks)
+        self.assertIn('"code": "rate_limited"', raw_chunks)
+        self.assertIn('"status_code": 429', raw_chunks)
+
+    @override_settings(AI_API_KEY="")
+    @patch("editor.services.llm_client.time.sleep")
+    @patch("editor.services.llm_client.requests.post")
+    def test_429_with_short_retry_header_retries_once_and_succeeds(self, mock_post, mock_sleep):
+        rate_resp = type("Resp429", (), {
+            "status_code": 429,
+            "headers": {"Retry-After": "1s"},
+            "close": lambda self: None,
+            "raise_for_status": lambda self: (_ for _ in ()).throw(
+                requests.HTTPError("429 Client Error", response=self)
+            ),
+        })()
+        ok_resp = type("Resp200", (), {
+            "status_code": 200,
+            "headers": {},
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {"choices": [{"message": {"content": "متن اصلاح‌شده."}}]},
+        })()
+        mock_post.side_effect = [rate_resp, ok_resp]
+
+        resp = self.client.post(
+            "/v1/editor/refine/",
+            {
+                "action": "proofread",
+                "text": "متن تست",
+                "llm_providers": [
+                    {
+                        "name": "AvalAI",
+                        "api_key": "avalai-key",
+                        "base_url": "https://api.avalai.ir/v1",
+                        "model": "gpt-4o-mini",
+                    }
+                ],
+            },
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["result"], "متن اصلاح‌شده.")
+        mock_sleep.assert_called_once()
+
+    @override_settings(AI_API_KEY="")
+    @patch("editor.services.llm_client.requests.post")
+    def test_upstream_403_never_leaks_url_or_403_code_to_user(self, mock_post):
+        forbid_resp = type("Resp403", (), {
+            "status_code": 403,
+            "headers": {},
+            "close": lambda self: None,
+            "raise_for_status": lambda self: (_ for _ in ()).throw(
+                requests.HTTPError("403 Client Error: Forbidden for url: https://secret.example/v1", response=self)
+            ),
+        })()
+        mock_post.return_value = forbid_resp
+
+        resp = self.client.post(
+            "/v1/editor/refine/",
+            {
+                "action": "proofread",
+                "text": "متن تست",
+                "llm_providers": [
+                    {
+                        "name": "Provider",
+                        "api_key": "k",
+                        "base_url": "https://secret.example/v1",
+                        "model": "gpt-4o-mini",
+                    }
+                ],
+            },
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 503)
+        body = resp.json()
+        self.assertEqual(body["code"], "provider_auth_error")
+        self.assertNotIn("403", body["detail"])
+        self.assertNotIn("secret.example", body["detail"])
+

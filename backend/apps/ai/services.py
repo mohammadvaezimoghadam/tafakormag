@@ -171,15 +171,23 @@ class EditorAIGatewayService:
 
         if resp.status_code >= 400:
             detail = "خطا در پردازش درخواست هوش مصنوعی."
+            code = "upstream_error"
             try:
                 err_body = resp.json()
-                detail = err_body.get("detail") or detail
+                raw_detail = str(err_body.get("detail") or "").strip()
+                raw_code = str(err_body.get("code") or "").strip()
+                if raw_code:
+                    code = raw_code
+                if raw_detail and "http" not in raw_detail.lower() and "client error" not in raw_detail.lower():
+                    detail = raw_detail
             except ValueError:
                 pass
+            if resp.status_code == 429 and code == "upstream_error":
+                code = "rate_limited"
             raise EditorAIGatewayError(
                 detail,
                 status_code=503 if resp.status_code >= 500 else resp.status_code,
-                code="upstream_error",
+                code=code,
             )
 
         try:
@@ -309,8 +317,10 @@ class EditorAIGatewayService:
                 for chunk in resp.iter_content(chunk_size=None):
                     if chunk:
                         if not charged:
-                            cls.record_usage(user)
-                            charged = True
+                            text_chunk = chunk.decode("utf-8", errors="ignore")
+                            if '"delta"' in text_chunk or '"done"' in text_chunk:
+                                cls.record_usage(user)
+                                charged = True
                         yield chunk
             finally:
                 resp.close()

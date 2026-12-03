@@ -16,25 +16,26 @@ class EmbeddingClientError(Exception):
 
 
 def _normalize_embedding_endpoint(base_url: str) -> str:
-    base = (base_url or "").rstrip("/") or "https://openrouter.ai/api/v1"
-    if "openrouter.ai" in base and not base.endswith("/api/v1"):
-        base = "https://openrouter.ai/api/v1"
+    base = (base_url or "").rstrip("/") or getattr(
+        settings, "AI_EMBEDDING_API_BASE_URL", ""
+    ).rstrip("/") or "https://api.avalai.ir/v1"
     return base if base.endswith("/embeddings") else f"{base}/embeddings"
 
 
 class EmbeddingClient:
     @staticmethod
     def resolve_provider(provider_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        default_base = (getattr(settings, "AI_EMBEDDING_API_BASE_URL", "") or "https://api.avalai.ir/v1").rstrip("/")
         if provider_config and (provider_config.get("api_key") or "").strip():
             return {
                 "api_key": provider_config["api_key"].strip(),
-                "base_url": (provider_config.get("base_url") or "https://openrouter.ai/api/v1").rstrip("/"),
+                "base_url": (provider_config.get("base_url") or default_base).rstrip("/"),
                 "model": (provider_config.get("model") or getattr(settings, "AI_EMBEDDING_MODEL", "")).strip(),
                 "timeout": int(provider_config.get("timeout") or getattr(settings, "AI_EMBEDDING_TIMEOUT", 20)),
             }
         return {
             "api_key": (getattr(settings, "AI_EMBEDDING_API_KEY", "") or "").strip(),
-            "base_url": (getattr(settings, "AI_EMBEDDING_API_BASE_URL", "") or "https://openrouter.ai/api/v1").rstrip("/"),
+            "base_url": default_base,
             "model": (getattr(settings, "AI_EMBEDDING_MODEL", "") or "").strip(),
             "timeout": int(getattr(settings, "AI_EMBEDDING_TIMEOUT", 20)),
         }
