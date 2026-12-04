@@ -11,7 +11,7 @@ from django.db.models import Q
 from knowledge.models import KnowledgeDocument
 from .embedding_client import EmbeddingClient
 from .normalizer import normalize_text
-from .quran_parser import parse_quran_references
+from .quran_parser import parse_quran_references, parse_surah_only_reference
 
 try:
     import numpy as np
@@ -251,7 +251,7 @@ class HybridKnowledgeSearchService:
         used_semantic = False
         used_direct_ref = False
 
-        # 1. Direct Quran reference matching (e.g. "2:255", "بقره ۲۵۵", "آیت الکرسی")
+        # 1. Direct Quran reference matching (e.g. "2:255", "بقره ۲۵۵", "آیه شیشم فاتحه", "۶ فاتحه", "آیت الکرسی")
         if KnowledgeDocument.SOURCE_QURAN in target_sources:
             refs = parse_quran_references(cleaned_query)
             if refs:
@@ -261,11 +261,49 @@ class HybridKnowledgeSearchService:
                     external_id__in=ref_ids,
                     is_active=True,
                 )
-                for doc in direct_docs:
+                doc_by_ext = {doc.external_id: doc for doc in direct_docs}
+                for ext_id in ref_ids:
+                    doc = doc_by_ext.get(ext_id)
+                    if doc is None:
+                        continue
                     used_direct_ref = True
                     results_by_key[(doc.source, doc.external_id)] = _format_document(
                         doc, score=1.0, match_type="direct_reference"
                     )
+                if used_direct_ref and target_sources == [KnowledgeDocument.SOURCE_QURAN]:
+                    ranked = list(results_by_key.values())[:limit]
+                    return {
+                        "query": cleaned_query,
+                        "search_mode": "direct_reference",
+                        "results": ranked,
+                    }
+
+            # 1b. Surah-only lookup (e.g. "فاتحه" or "سوره حمد") -> return opening ayahs of that surah
+            if not used_direct_ref and target_sources == [KnowledgeDocument.SOURCE_QURAN]:
+                surah_num = parse_surah_only_reference(cleaned_query)
+                if surah_num:
+                    surah_docs = list(
+                        KnowledgeDocument.objects.filter(
+                            source=KnowledgeDocument.SOURCE_QURAN,
+                            external_id__startswith=f"{surah_num}:",
+                            is_active=True,
+                        )
+                    )
+                    surah_docs.sort(
+                        key=lambda d: int(d.external_id.split(":")[1])
+                        if ":" in d.external_id and d.external_id.split(":")[1].isdigit()
+                        else 0
+                    )
+                    if surah_docs:
+                        ranked = [
+                            _format_document(doc, score=0.98, match_type="direct_reference")
+                            for doc in surah_docs[:limit]
+                        ]
+                        return {
+                            "query": cleaned_query,
+                            "search_mode": "direct_reference",
+                            "results": ranked,
+                        }
 
         # 2. Vector embedding for query (only if at least one target source actually has stored vectors)
         query_vec: Optional[List[float]] = None
