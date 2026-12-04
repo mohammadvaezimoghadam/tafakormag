@@ -7,7 +7,7 @@ from knowledge.models import KnowledgeDocument, KnowledgeSyncState
 from knowledge.services.embedding_client import EmbeddingClient
 from knowledge.services.ingestion_service import KnowledgeIngestionService
 from knowledge.services.normalizer import normalize_text
-from knowledge.services.quran_parser import parse_quran_references
+from knowledge.services.quran_parser import parse_quran_references, parse_surah_only_reference
 from knowledge.services.search_service import invalidate_vector_cache
 
 
@@ -24,6 +24,16 @@ class NormalizerAndParserTests(TestCase):
         self.assertEqual(parse_quran_references("بقره 255"), [(2, 255)])
         self.assertEqual(parse_quran_references("آیت الکرسی"), [(2, 255)])
         self.assertEqual(parse_quran_references("الشرح ۵"), [(94, 5)])
+        self.assertEqual(parse_quran_references("ایه شیشم فاتحه"), [(1, 6)])
+        self.assertEqual(parse_quran_references("آیه ششم سوره حمد"), [(1, 6)])
+        self.assertEqual(parse_quran_references("۶ فاتحه"), [(1, 6)])
+        self.assertEqual(parse_quran_references("6 فاتحه"), [(1, 6)])
+        self.assertEqual(parse_quran_references("ایه بیست و پنجم بقره"), [(2, 25)])
+        self.assertEqual(parse_quran_references("آیه آخر فاتحه"), [(1, 7)])
+        self.assertEqual(parse_quran_references("آیه سوم آل عمران"), [(3, 3)])
+        self.assertEqual(parse_surah_only_reference("فاتحه"), 1)
+        self.assertEqual(parse_surah_only_reference("سوره حمد"), 1)
+        self.assertIsNone(parse_surah_only_reference("آرامش دل"))
 
 
 @override_settings(AI_SERVICE_API_KEY="test-secret-key", AI_EMBEDDING_API_KEY="")
@@ -159,8 +169,8 @@ class IngestionAndHybridSearchTests(TestCase):
         self.assertEqual(ingest_resp.status_code, 200)
         self.assertEqual(ingest_resp.json()["created"], 3)
 
-        # 1. Direct reference lookup ("آیت الکرسی")
-        mock_embed_query.return_value = None
+        # 1. Direct reference lookup ("آیت الکرسی") returns exact direct match without semantic noise
+        mock_embed_query.return_value = [0.02, 0.05, 0.98]
         ref_resp = self.client.post(
             "/v1/knowledge/search/",
             {"query": "آیت الکرسی", "sources": ["quran"], "limit": 3},
@@ -168,7 +178,8 @@ class IngestionAndHybridSearchTests(TestCase):
             **self.headers,
         )
         self.assertEqual(ref_resp.status_code, 200)
-        self.assertEqual(ref_resp.json()["results"][0]["external_id"], "2:255")
+        self.assertEqual(ref_resp.json()["search_mode"], "direct_reference")
+        self.assertEqual([r["external_id"] for r in ref_resp.json()["results"]], ["2:255"])
         self.assertEqual(ref_resp.json()["results"][0]["match_type"], "direct_reference")
 
         # 2. Semantic match even without exact lexical words
@@ -276,6 +287,27 @@ class IngestionAndHybridSearchTests(TestCase):
         self.assertEqual(top["external_id"], "2:255")
         self.assertIn("اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ", top["content"])
         self.assertTrue(len(top["secondary_content"]) > 10)
+
+        for q in ("ایه شیشم فاتحه", "۶ فاتحه", "آیه ششم سوره حمد"):
+            f6 = self.client.post(
+                "/v1/knowledge/search/",
+                {"query": q, "sources": ["quran"], "limit": 4},
+                format="json",
+                **self.headers,
+            )
+            self.assertEqual(f6.status_code, 200)
+            self.assertEqual(f6.json()["search_mode"], "direct_reference")
+            self.assertEqual([r["external_id"] for r in f6.json()["results"]], ["1:6"])
+
+        fatiha = self.client.post(
+            "/v1/knowledge/search/",
+            {"query": "فاتحه", "sources": ["quran"], "limit": 4},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(fatiha.status_code, 200)
+        self.assertEqual(fatiha.json()["search_mode"], "direct_reference")
+        self.assertEqual([r["external_id"] for r in fatiha.json()["results"]], ["1:1", "1:2", "1:3", "1:4"])
 
     @override_settings(AI_EMBEDDING_API_KEY="fake-embed-key", AI_EMBEDDING_MODEL="test-embed-model")
     @patch("knowledge.services.embedding_client.time.sleep")
